@@ -4,6 +4,26 @@ A small, quiet to-do window for Windows 11: lists as tabs, each either a priorit
 (due date, item, priority, notes) or a checklist (steps in order), soft colour themes,
 reminders, and plain-text backups you can keep in OneDrive or Google Drive.
 
+## New in 1.5.0
+
+* **Undo and redo:** Ctrl+Z and Ctrl+Y in any Docket window, for adding, editing, ticking, moving,
+  deleting and merging. Messages like "Deleted 3 items · Undo" undo with one click, and the logo menu
+  has Undo and Redo. It keeps your last 50 changes since Docket started. Settings and saved time logs
+  aren't undone.
+* **Right-click an item** to open it, rename it, set its date or priority (or category, in Pro), move
+  or copy it to another list, move it to the top or bottom, duplicate it, copy its text, mark it done
+  or delete it.
+* **Drag an item onto another list's tab** to move it there. Hold it over a tab for a moment to switch to
+  that list and drop it exactly where you want.
+* **Advanced and Pro:** Ctrl+click and Shift+click select several items (Ctrl+A selects them all), and
+  the right-click menu, dragging and Delete then act on all of them; hold Ctrl as you drop to copy;
+  right-click a tab > **Merge into** combines two lists (the emptied list is deleted unless you keep it).
+* **Pro:** moving or merging a step whose timer is running asks first; the step arrives with its timer
+  cleared.
+* **Pills:** a wrapping pill can be dragged straight from 3 items back to 1, and right-clicking any pill
+  has **Show 1 / 2 / 3 items**.
+* **The tour** covers the new features, and people who already took it get a one-time "What's new".
+
 ## New in 1.4.3
 
 * Fixed: a pill showing 2 or 3 items couldn't be dragged back down to 1.

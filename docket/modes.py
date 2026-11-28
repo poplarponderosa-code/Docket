@@ -10,6 +10,9 @@ FEATURES = {
     "shortcuts": "advanced",
     "templates": "advanced",
     "tab_tint": "advanced",
+    "multi_select": "advanced",     # Ctrl/Shift+click, Ctrl+A, acting on several items (1.5.0)
+    "drag_copy": "advanced",        # hold Ctrl when dropping an item on a tab to copy it
+    "merge_lists": "advanced",      # tab menu > Merge into
     "timer": "pro",
     "categories": "pro",
     "timelogs": "pro",
@@ -23,7 +26,7 @@ SUMMARIES = {
                "Pills and pop-out windows", "List colours, themes and item links"]),
     "advanced": ("More control, for power users.",
                  ["Everything in Basic", "Quick capture from anywhere (F16)", "Keyboard shortcuts and Stream Deck",
-                  "Checklist templates", "Whole-tab colour"]),
+                  "Checklist templates", "Select several items, merge lists", "Whole-tab colour"]),
     "pro": ("Free, for time tracking at work.",
             ["Everything in Advanced", "Checklist timer and time limits", "Categories and client labels",
              "Time logs (.txt and .csv)", "Ledger links for timesheets and invoices"]),

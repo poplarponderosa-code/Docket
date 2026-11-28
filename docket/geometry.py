@@ -49,3 +49,11 @@ def touching_group(start: int, rects: list[tuple[int, int, int, int]], tol: int 
                 seen.add(j)
                 todo.append(j)
     return sorted(seen)
+
+
+def nearest_pill_count(dragged: int, base: int, line_heights: list[int], gap: int = 6) -> int:
+    """How many items (1-3) a wrapping pill should show after its bottom edge was dragged to `dragged` px:
+    the count whose fitted height is closest. base = the pill with only its top item; line_heights = the
+    heights of the next items' lines."""
+    options = [base] + [base + sum(line_heights[:k]) + gap for k in range(1, min(2, len(line_heights)) + 1)]
+    return min(range(len(options)), key=lambda k: abs(options[k] - dragged)) + 1

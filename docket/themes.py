@@ -143,6 +143,7 @@ QToolButton[swatch="true"]:checked {{ border-color: {p['accent']}; color: {p['te
 #Header {{ background: {p['surface']}; border-bottom: 1px solid {p['border']}; }}
 #Row {{ background: transparent; border-bottom: 1px solid {p['border']}; }}
 #Row:hover, #Row[expanded="true"] {{ background: {p['hover']}; }}
+#Row[selected="true"] {{ background: {p['hover']}; border-left: 3px solid {p['accent']}; }}
 #Due {{ color: {p['muted']}; font-size: 12px; }}
 #Due[status="today"] {{ color: {p['accent']}; font-weight: 600; }}
 #Due[status="overdue"] {{ color: {p['warn']}; font-weight: 600; }}
@@ -179,6 +180,8 @@ QTabWidget#SettingsTabs QTabBar::tab:hover {{ color: {p['text']}; }}
 QToolButton#CaptureList {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 5px 8px;
     background: {p['win']}; color: {p['text']}; }}
 QToolButton#CaptureList:hover {{ background: {p['hover']}; }}
+#ActionToast {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 10px; }}
+#ActionToastText {{ color: {p['text']}; }}
 #CaptureAsk {{ background: {p['surface']}; border: 1px solid {p['accent']}; border-radius: 8px; }}
 #CaptureAsk[flash="true"] {{ background: {p['accent']}; }}
 #CaptureAsk[flash="true"] #CaptureAskText {{ color: {p['surface']}; }}

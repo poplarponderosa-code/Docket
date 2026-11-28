@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -49,8 +50,57 @@ TAB_FIELDS = {"name", "kind", "color", "description", "timer_on", "time_limit", 
               "timer_started", "timer_finished", "current_item", "heartbeat", "alerted", "categories",
               "show_category", "client", "template"}
 
+# Undo covers what a list holds, not window state (popped, geometry, pill) or the running timer.
+UNDO_TAB_COLS = ["name", "position", "kind", "color", "description", "timer_on", "time_limit", "categories",
+                 "show_category", "client", "template"]
+UNDO_ITEM_COLS = ["tab_id", "name", "due", "end_date", "priority", "notes", "reminder", "reminded",
+                  "remind_time", "done", "created", "position", "time_limit", "category", "link"]
+_REMINDED = UNDO_ITEM_COLS.index("reminded") + 1          # +1: the id comes first in each row
+UNDO_LIMIT = 50
+
 ITEM_FIELDS = {"name", "due", "end", "priority", "notes", "reminder", "reminded", "remind_time", "done", "tab_id",
                "elapsed", "run_from", "started", "finished", "time_limit", "alerted", "category", "link"}
+
+
+def _short(name: str) -> str:
+    name = " ".join((name or "").split())
+    return f"“{name[:30]}…”" if len(name) > 30 else f"“{name}”"
+
+
+def describe_change(before: tuple, after: tuple) -> str:
+    """A short name for what changed between two undo snapshots, e.g. "delete “Milk”"."""
+    tb, ta = {r[0]: r for r in before[0]}, {r[0]: r for r in after[0]}
+    ib, ia = {r[0]: r for r in before[1]}, {r[0]: r for r in after[1]}
+    name = 1 + UNDO_ITEM_COLS.index("name")
+    tab_col = 1 + UNDO_ITEM_COLS.index("tab_id")
+    done = 1 + UNDO_ITEM_COLS.index("done")
+    pos = 1 + UNDO_ITEM_COLS.index("position")
+    gone_tabs, new_tabs = set(tb) - set(ta), set(ta) - set(tb)
+    if gone_tabs:
+        return "delete list " + _short(tb[min(gone_tabs)][1]) if len(gone_tabs) == 1 else "delete lists"
+    if new_tabs:
+        return "new list " + _short(ta[min(new_tabs)][1]) if len(new_tabs) == 1 else f"add {len(new_tabs)} lists"
+    gone, new = set(ib) - set(ia), set(ia) - set(ib)
+    if gone:
+        return f"delete {_short(ib[min(gone)][name])}" if len(gone) == 1 else f"delete {len(gone)} items"
+    if new:
+        return f"add {_short(ia[min(new)][name])}" if len(new) == 1 else f"add {len(new)} items"
+    changed = [i for i in ia if ia[i] != ib[i]]
+    moved = [i for i in changed if ia[i][tab_col] != ib[i][tab_col]]
+    if moved:
+        return f"move {_short(ia[moved[0]][name])}" if len(moved) == 1 else f"move {len(moved)} items"
+    ticked = [i for i in changed if ia[i][done] != ib[i][done]]
+    if ticked:
+        what = "tick" if ia[ticked[0]][done] else "untick"
+        return f"{what} {_short(ia[ticked[0]][name])}" if len(ticked) == 1 else f"{what} {len(ticked)} items"
+    if changed and all(ia[i][:pos] + ia[i][pos + 1:] == ib[i][:pos] + ib[i][pos + 1:] for i in changed):
+        return "reorder items"
+    if changed:
+        return f"edit {_short(ia[changed[0]][name])}" if len(changed) == 1 else f"edit {len(changed)} items"
+    renamed = [t for t in ta if ta[t][1] != tb[t][1]]
+    if renamed:
+        return "rename list " + _short(ta[renamed[0]][1])
+    return "list change"
 
 
 @dataclass
@@ -132,6 +182,13 @@ class Store:
         self.db.commit()
         self._listeners: list[Callable[[int | None], None]] = []
         self._dirty_listeners: list[Callable[[], None]] = []
+        # Undo (this session only): each step holds the lists as they were before a change.
+        self._undo: list[tuple[str, tuple]] = []
+        self._redo: list[tuple[str, tuple]] = []
+        self._group = 0
+        self._next_label = ""
+        self._restoring = False
+        self._last = self._content()
 
     def _migrate(self) -> None:
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(items)")}
@@ -168,12 +225,114 @@ class Store:
 
     def _emit(self, tab_id: int | None, quiet: bool = False, dirty: bool = True) -> None:
         self.db.commit()
+        if dirty and not self._restoring:
+            self._record()
         if not quiet:
             for cb in list(self._listeners):
                 cb(tab_id)
         if dirty:
             for cb in list(self._dirty_listeners):
                 cb()
+
+    # ---- undo / redo ---------------------------------------------------------
+    def _content(self) -> tuple:
+        tabs = tuple(tuple(r) for r in self.db.execute(
+            f"SELECT id, {', '.join(UNDO_TAB_COLS)} FROM tabs ORDER BY id"))
+        items = tuple(tuple(r) for r in self.db.execute(
+            f"SELECT id, {', '.join(UNDO_ITEM_COLS)} FROM items ORDER BY id"))
+        return tabs, items
+
+    @staticmethod
+    def _same(a: tuple, b: tuple) -> bool:
+        """Equal apart from 'reminded' (set by a reminder going off, which isn't something to undo)."""
+        if a[0] != b[0] or len(a[1]) != len(b[1]):
+            return False
+        strip = lambda rows: [r[:_REMINDED] + r[_REMINDED + 1:] for r in rows]      # noqa: E731
+        return strip(a[1]) == strip(b[1])
+
+    def _record(self) -> None:
+        if self._group:
+            return
+        now = self._content()
+        if not self._same(now, self._last):
+            self._undo.append((self._next_label or describe_change(self._last, now), self._last))
+            del self._undo[:-UNDO_LIMIT]
+            self._redo.clear()
+        self._last = now
+        self._next_label = ""
+
+    def label(self, text: str) -> None:
+        """Name the next change, for "Undo <text>"."""
+        self._next_label = text
+
+    @contextmanager
+    def action(self, label: str):
+        """Several changes that undo as one step (a merge, moving 4 items)."""
+        self._group += 1
+        try:
+            yield
+        finally:
+            self._group -= 1
+            if not self._group:
+                self._next_label = label
+                self._record()
+
+    def can_undo(self) -> str:
+        return self._undo[-1][0] if self._undo else ""
+
+    def can_redo(self) -> str:
+        return self._redo[-1][0] if self._redo else ""
+
+    def undo(self) -> str:
+        """Go back one step. Returns what was undone ("" if nothing)."""
+        self._record()
+        if not self._undo:
+            return ""
+        label, before = self._undo.pop()
+        self._redo.append((label, self._last))
+        self._restore(before)
+        return label
+
+    def redo(self) -> str:
+        self._record()
+        if not self._redo:
+            return ""
+        label, after = self._redo.pop()
+        self._undo.append((label, self._last))
+        self._restore(after)
+        return label
+
+    def _restore(self, content: tuple) -> None:
+        tabs, items = content
+        want_tabs = {r[0]: r for r in tabs}
+        want_items = {r[0]: r for r in items}
+        have_tabs = {r[0] for r in self.db.execute("SELECT id FROM tabs")}
+        have_items = {r[0] for r in self.db.execute("SELECT id FROM items")}
+        for iid in have_items - set(want_items):
+            self.db.execute("DELETE FROM items WHERE id = ?", (iid,))
+        for tid in have_tabs - set(want_tabs):
+            self.db.execute("DELETE FROM items WHERE tab_id = ?", (tid,))
+            self.db.execute("DELETE FROM tabs WHERE id = ?", (tid,))
+        tset = ", ".join(f"{c} = ?" for c in UNDO_TAB_COLS)
+        for tid, r in want_tabs.items():
+            if tid in have_tabs:
+                self.db.execute(f"UPDATE tabs SET {tset} WHERE id = ?", (*r[1:], tid))
+            else:
+                self.db.execute(f"INSERT INTO tabs (id, {', '.join(UNDO_TAB_COLS)}) VALUES "
+                                f"({', '.join('?' * (len(UNDO_TAB_COLS) + 1))})", r)
+        iset = ", ".join(f"{c} = ?" for c in UNDO_ITEM_COLS)
+        for iid, r in want_items.items():
+            if iid in have_items:
+                self.db.execute(f"UPDATE items SET {iset} WHERE id = ?", (*r[1:], iid))
+            else:
+                self.db.execute(f"INSERT INTO items (id, {', '.join(UNDO_ITEM_COLS)}) VALUES "
+                                f"({', '.join('?' * (len(UNDO_ITEM_COLS) + 1))})", r)
+        self._restoring = True
+        try:
+            self._emit(None)
+        finally:
+            self._restoring = False
+        self._last = self._content()
 
     # ---- tabs --------------------------------------------------------------
     @staticmethod
@@ -355,6 +514,49 @@ class Store:
         for pos, iid in enumerate(ids, start=1):
             self.db.execute("UPDATE items SET position = ? WHERE id = ?", (pos, iid))
         self._emit(current.tab_id)
+
+    TIMER_RESET = dict(elapsed=0.0, run_from="", started="", finished="", alerted=0)
+
+    def place_items(self, ids: list[int], tab_id: int, before_id: int | None = None, top: bool = False) -> None:
+        """Put items (from any list) into tab_id as one block: just before before_id, or at the top or the
+        bottom. Items coming from another list arrive with their step timer cleared."""
+        moving = [i for i in (self.item(x) for x in ids) if i is not None]
+        if not moving:
+            return
+        moving_ids = [i.id for i in moving]
+        others = [i.id for i in self.items(tab_id) if i.id not in moving_ids]
+        if before_id in others:
+            at = others.index(before_id)
+        else:
+            at = 0 if top else len(others)
+        order = others[:at] + moving_ids + others[at:]
+        sources = {i.tab_id for i in moving}
+        for it in moving:
+            if it.tab_id != tab_id:
+                self.db.execute("UPDATE items SET tab_id = ?, elapsed = 0, run_from = '', started = '', finished = '',"
+                                " alerted = 0 WHERE id = ?", (tab_id, it.id))
+        for pos, iid in enumerate(order, start=1):
+            self.db.execute("UPDATE items SET position = ? WHERE id = ?", (pos, iid))
+        for src in sources - {tab_id}:
+            cur = self.tab(src)
+            if cur is not None and cur.current_item in moving_ids:
+                self.db.execute("UPDATE tabs SET current_item = 0 WHERE id = ?", (src,))
+            self._emit(src)
+        self._emit(tab_id)
+
+    def copy_items(self, ids: list[int], tab_id: int, before_id: int | None = None, top: bool = False) -> list[int]:
+        """Copies of items in tab_id (same name, dates, notes, link…, no timer), placed like place_items."""
+        made = []
+        for it in (self.item(x) for x in ids):
+            if it is None:
+                continue
+            made.append(self._insert_item(tab_id, dict(
+                name=it.name, due=it.due, end=it.end, priority=it.priority, notes=it.notes, reminder=it.reminder,
+                remind_time=it.remind_time, done=it.done, link=it.link, category=it.category,
+                time_limit=it.time_limit)))
+        if made:
+            self.place_items(made, tab_id, before_id, top)
+        return made
 
     def reset_checklist(self, tab_id: int) -> int:
         cur = self.db.execute("UPDATE items SET done = 0 WHERE tab_id = ? AND done = 1", (tab_id,))

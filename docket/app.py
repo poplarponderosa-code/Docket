@@ -92,7 +92,12 @@ DEFAULTS = {
     # 1.4.0
     "ai_phrase": "put it on the Docket", "ai_phrase_custom": "", "ai_copied_version": 0,
     "tour_done": False, "tour_seen_mode": "", "tips_on": True, "tips_seen": [],
+    # 1.5.0
+    "whats_new_seen": "",
 }
+
+
+WHATS_NEW_VERSION = "1.5.0"          # the version whose news the "What's new" invitation shows
 
 
 def _alive(obj) -> bool:
@@ -274,6 +279,8 @@ class DocketApp(QObject):
             QTimer.singleShot(700, self.show_setup)
         elif tour.should_offer_tour(self.settings) and not hidden:
             QTimer.singleShot(2500, self._invite_tour)
+        elif tour.should_offer_whats_new(self.settings, WHATS_NEW_VERSION) and not hidden:
+            QTimer.singleShot(2500, self._invite_whats_new)
         if "--updated" in argv:
             QTimer.singleShot(1200, lambda: self.flash(f"Updated to Docket {__version__}"))
 
@@ -398,6 +405,46 @@ class DocketApp(QObject):
             old.deleteLater()
             QTimer.singleShot(0, lambda: self.open_settings(tab))
 
+    # ---- undo / redo ------------------------------------------------------------------------------
+    def undo(self) -> None:
+        self._flush_pages()
+        label = self.store.undo()
+        if label:
+            diagnostics.note(f"undo {label}")
+            self.toast(f"Undid: {label}", "Redo", self.redo)
+        else:
+            self.toast("Nothing to undo")
+
+    def redo(self) -> None:
+        self._flush_pages()
+        label = self.store.redo()
+        if label:
+            diagnostics.note(f"redo {label}")
+            self.toast(f"Redid: {label}", "Undo", self.undo)
+        else:
+            self.toast("Nothing to redo")
+
+    def _flush_pages(self) -> None:
+        for page in list(self.pages()):
+            try:
+                page.flush()
+            except Exception:
+                pass
+
+    def toast(self, message: str, action: str = "", callback=None, near=None) -> None:
+        """A short message near the window you're using, with an optional button (Undo)."""
+        from .ui.common import ActionToast
+        if getattr(self, "_toast", None) is None:
+            self._toast = ActionToast()
+        window = near or QApplication.activeWindow()
+        if window is None or not window.isVisible():
+            window = self.main if self.main.isVisible() else None
+        self._toast.show_message(message, action, callback, window)
+
+    def changed(self, message: str, near=None) -> None:
+        """After a change the user may want to take back: "Moved 4 items to Weekend · Undo"."""
+        self.toast(message, "Undo", self.undo, near)
+
     # ---- diagnostics ------------------------------------------------------------------------------
     def copy_diagnostics(self) -> None:
         QApplication.clipboard().setText(f"Docket {__version__}\n\n" + diagnostics.report(data_dir()))
@@ -438,6 +485,7 @@ class DocketApp(QObject):
         def ended(_finished: bool) -> None:
             self.active_tour = None
             self.set_setting("tour_done", True)
+            self.set_setting("whats_new_seen", WHATS_NEW_VERSION)    # the full tour already covers it
 
         self.active_tour = Tour(self, steps, ended)
         self.active_tour.start()
@@ -450,6 +498,7 @@ class DocketApp(QObject):
         def answered(yes: bool) -> None:
             self.tour_invite = None
             self.set_setting("tour_done", True)
+            self.set_setting("whats_new_seen", WHATS_NEW_VERSION)
             if yes:
                 self.start_tour()
             else:
@@ -458,6 +507,25 @@ class DocketApp(QObject):
         self.tour_invite = Invite(self, "Take a quick tour?",
                                   "About a minute: where things are and a few things you might not know "
                                   "Docket does.", "Take the tour", "Not now", answered)
+        self.tour_invite.show()
+
+    def _invite_whats_new(self) -> None:
+        if self.active_tour is not None or self.tour_invite is not None:
+            return
+        steps = tour.whats_new_steps(WHATS_NEW_VERSION, self.mode(), self.tour_keys())
+        self.set_setting("whats_new_seen", WHATS_NEW_VERSION)
+        if not steps:
+            return
+        from .ui.tour import Invite
+
+        def answered(yes: bool) -> None:
+            self.tour_invite = None
+            if yes:
+                self.start_tour(steps)
+
+        self.tour_invite = Invite(self, f"What's new in {WHATS_NEW_VERSION}",
+                                  "Undo, a right-click menu for items, moving items between lists and more. "
+                                  "Take a quick look?", "Show me", "Not now", answered)
         self.tour_invite.show()
 
     def _invite_mode_tour(self, mode: str, steps) -> None:
@@ -799,6 +867,12 @@ class DocketApp(QObject):
         menu.addAction("Copy list", lambda: self.copy_list(tab_id))
         menu.addAction("Copy as plain text", lambda: self.copy_list(tab_id, plain=True))
         menu.addAction("Export this list…", lambda: self.export_list(tab_id, parent))
+        others = [t for t in self.store.tabs() if t.id != tab_id]
+        if self.has("merge_lists") and others:
+            merge = menu.addMenu("Merge into")
+            for t in others:
+                merge.addAction(dot_icon(themes.list_color(t.color), 12), t.name,
+                                lambda d=t.id: QTimer.singleShot(0, lambda: self.merge_list(tab_id, d, parent)))
         menu.addSeparator()
         if tab.is_checklist:
             if self.has("categories"):
@@ -1454,10 +1528,11 @@ class DocketApp(QObject):
         text = f"Delete the {n} checked {what}{'s' if n != 1 else ''} in “{tab.name if tab else ''}”?"
         if any(i.elapsed or i.started for i in done):
             text += "\n\nTheir recorded times go too. Export the time log first if you want to keep it."
-        text += "\n\nThis can't be undone here, but your backups still have them."
+        text += "\n\nCtrl+Z brings them back."
         if confirm(parent, "Clear checked items", text):
+            self.store.label(f"clear {n} checked {what}{'s' if n != 1 else ''}")
             removed = self.store.delete_done(tab_id)
-            self.flash(f"Cleared {removed} checked {what}{'s' if removed != 1 else ''}")
+            self.changed(f"Cleared {removed} checked {what}{'s' if removed != 1 else ''}")
 
     def _edit_categories(self, tab_id: int) -> None:
         page = self.page_for(tab_id)
@@ -1478,6 +1553,14 @@ class DocketApp(QObject):
     def fill_app_menu(self, menu: QMenu, parent: QWidget) -> None:
         """The D logo's menu. Each companion app gets an Open (or Get…) line."""
         menu.clear()
+        u, r = self.store.can_undo(), self.store.can_redo()
+        act = menu.addAction(f"Undo {u}" if u else "Undo", self.undo)
+        act.setShortcut("Ctrl+Z")
+        act.setEnabled(bool(u))
+        act = menu.addAction(f"Redo {r}" if r else "Redo", self.redo)
+        act.setShortcut("Ctrl+Y")
+        act.setEnabled(bool(r))
+        menu.addSeparator()
         added = False
         for comp in companions.for_mode(self.mode()):
             installed = companions.find(comp) is not None
@@ -1544,6 +1627,141 @@ class DocketApp(QObject):
             return
         self._close_popout(tab_id)
         self.store.delete_tab(tab_id)
+        self.changed(f"Deleted “{tab.name}”")
+
+    # ---- moving, copying, deleting and merging (1.5.0) ---------------------------------------------
+    def _plural(self, n: int, word: str = "item") -> str:
+        return f"{n} {word}{'s' if n != 1 else ''}"
+
+    def _running_steps(self, ids: list[int]) -> list:
+        """Steps among ids whose timer is running right now."""
+        out = []
+        for it in (self.store.item(i) for i in ids):
+            if it is None or not it.run_from:
+                continue
+            tab = self.store.tab(it.tab_id)
+            if tab is not None and tab.timer_running:
+                out.append(it)
+        return out
+
+    def _ok_to_move_timed(self, ids: list[int], parent=None) -> bool:
+        running = self._running_steps(ids)
+        if not running:
+            return True
+        it = running[0]
+        if not confirm(parent, "Move a timed step",
+                       f"“{it.name}” is being timed. Move it anyway?\n\nThe checklist's timer pauses, and the step "
+                       "arrives with its timer cleared. Ctrl+Z puts it back."):
+            return False
+        self.timer.pause(it.tab_id)
+        return True
+
+    def move_items(self, ids: list[int], tab_id: int, copy: bool = False, before_id: int | None = None,
+                   parent=None) -> None:
+        """Move (or copy) items into another list, at the top or bottom (the "new items" setting) or just
+        before before_id. Missing categories come along into a checklist."""
+        ids = [i for i in ids if self.store.item(i) is not None]
+        target = self.store.tab(tab_id)
+        if not ids or target is None:
+            return
+        if not copy and not self._ok_to_move_timed(ids, parent):
+            return
+        same = all(self.store.item(i).tab_id == tab_id for i in ids)
+        top = self.new_items_on_top()
+        n = len(ids)
+        if copy:
+            label = f"copy {self._plural(n)} to “{target.name}”"
+        elif same:
+            label = "reorder items"
+        else:
+            label = f"move {self._plural(n)} to “{target.name}”"
+        cats = [self.store.item(i).category for i in ids]
+        with self.store.action(label):
+            if target.is_checklist:
+                missing = [c for c in dict.fromkeys(cats) if c and c not in target.category_list]
+                if missing:
+                    self.store.add_categories(tab_id, missing)
+            if copy:
+                self.store.copy_items(ids, tab_id, before_id, top)
+            else:
+                self.store.place_items(ids, tab_id, before_id, top)
+        diagnostics.note(label.split(" to ")[0])
+        if not same or copy:
+            what = ("Copied " if copy else "Moved ") + self._plural(n)
+            self.changed(f"{what} to “{target.name}”", parent)
+
+    def move_items_to_end(self, ids: list[int], top: bool) -> None:
+        it = self.store.item(ids[0]) if ids else None
+        if it is None:
+            return
+        self.store.label("move to top" if top else "move to bottom")
+        self.store.place_items(ids, it.tab_id, None, top)
+
+    def duplicate_items(self, ids: list[int]) -> None:
+        it = self.store.item(ids[0]) if ids else None
+        if it is None:
+            return
+        with self.store.action(f"duplicate {self._plural(len(ids))}"):
+            self.store.copy_items(ids, it.tab_id, None, self.new_items_on_top())
+        self.changed(f"Duplicated {self._plural(len(ids))}")
+
+    def delete_items(self, ids: list[int], parent=None) -> None:
+        items = [i for i in (self.store.item(x) for x in ids) if i is not None]
+        if not items:
+            return
+        label = f"delete “{items[0].name}”" if len(items) == 1 else f"delete {self._plural(len(items))}"
+        with self.store.action(label):
+            for it in items:
+                self.store.delete_item(it.id)
+        self.changed(f"Deleted “{items[0].name}”" if len(items) == 1 else f"Deleted {self._plural(len(items))}",
+                     parent)
+
+    def set_items(self, ids: list[int], label: str, **fields) -> None:
+        with self.store.action(label):
+            for i in ids:
+                self.store.update_item(i, **fields)
+
+    def tick_items(self, ids: list[int], done: bool) -> None:
+        with self.store.action(f"{'tick' if done else 'untick'} {self._plural(len(ids))}"):
+            for i in ids:
+                self.set_done(i, done)
+
+    def merge_list(self, src_id: int, dst_id: int, parent=None) -> None:
+        """Move every item of one list into another; the emptied list is deleted unless kept."""
+        src, dst = self.store.tab(src_id), self.store.tab(dst_id)
+        if src is None or dst is None or src_id == dst_id:
+            return
+        items = self.store.items(src_id)
+        box = QMessageBox(parent if parent is not None else self.main)
+        box.setWindowTitle("Merge lists")
+        box.setText(f"Merge “{src.name}” into “{dst.name}”?")
+        detail = f"{self._plural(len(items))} move" + ("s" if len(items) == 1 else "") + f" into “{dst.name}”."
+        if src.is_checklist and src.timer_running:
+            detail += " The checklist's timer pauses, and the steps arrive with their timers cleared."
+        box.setInformativeText(detail + " Ctrl+Z undoes the merge.")
+        from PySide6.QtWidgets import QCheckBox
+        keep = QCheckBox("Keep the empty list")
+        box.setCheckBox(keep)
+        ok = box.addButton("Merge", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not ok:
+            return
+        if src.timer_running:
+            self.timer.pause(src_id)
+        diagnostics.note(f"merge list {src_id} into {dst_id}")
+        with self.store.action(f"merge “{src.name}” into “{dst.name}”"):
+            if dst.is_checklist:
+                missing = [c for c in src.category_list + [i.category for i in items]
+                           if c and c not in dst.category_list]
+                if missing:
+                    self.store.add_categories(dst_id, list(dict.fromkeys(missing)))
+            self.store.place_items([i.id for i in items], dst_id, None, self.new_items_on_top())
+            if not keep.isChecked():
+                self._close_popout(src_id)
+                self.store.delete_tab(src_id)
+        self.main.rebuild_tabs(select=dst_id)
+        self.changed(f"Merged “{src.name}” into “{dst.name}”")
 
     # ---- showing / hiding ------------------------------------------------------------------------
     def show_main(self) -> None:

@@ -22,19 +22,22 @@ class Step:
 
 STEPS = [
     Step("tabs", "basic", "tabs", "Your lists",
-         "Each list is a tab. Right-click a tab to rename it, change its colour, switch between a checklist "
-         "and a priority list, copy it, or open it in its own window."),
+         "Each list is a tab. Right-click a tab to rename it, change its colour or open it in its own "
+         "window. Drag an item onto a tab to move it to that list."),
     Step("new_list", "basic", "add_tab", "New lists",
          "+ makes a new list. The arrow next to it has more choices, like importing a list from a file."),
     Step("add", "basic", "input", "Adding items",
          "Type an item and press Enter. A date, time or priority at the end is picked up, like "
          "“dentist fri 3pm !high”. Paste several lines to add them all."),
     Step("items", "basic", "list", "Your items",
-         "Tick an item when it's done. Click its arrow for notes, dates, a reminder and a link; Enter or "
-         "Esc closes it again. In a checklist, drag steps to change the order."),
+         "Tick an item when it's done; click it for notes, dates, a reminder and a link. Right-click an "
+         "item to move, copy or delete it. Ctrl+Z undoes almost anything."),
     Step("pill", "basic", "collapse", "Pills",
          "This shrinks the window to a pill that keeps the top item in view; the same button brings the "
-         "window back. A list in its own window can be a pill too."),
+         "window back. Right-click a pill to show 1, 2 or 3 items."),
+    Step("select", "multi_select", "list", "Working with several items",
+         "Ctrl+click or Shift+click to select items, then right-click or drag to act on them all; hold "
+         "Ctrl as you drop to copy. Right-click a tab > Merge into to combine two lists."),
     Step("capture", "quick_capture", "", "Quick capture",
          "Press {capture_key} anywhere in Windows to add an item without opening Docket. Tab picks the "
          "list and Shift+Enter keeps the box open for another. You can change the key in Settings > "
@@ -66,12 +69,15 @@ DONE = Step("done", "basic", "", "That's the tour",
             "Tips pop up the first time you use some features. Turn them off, or take this tour again, in "
             "Settings > General.")
 
+# "What's new" for people who already took the tour: the steps added or changed in a version.
+WHATS_NEW = {"1.5.0": ["items", "tabs", "select", "pill"]}
+
 # One-time tips, shown the first time a feature is used (if tips are on).
 TIPS = {
     "panel": ("Item details", "Enter saves the name and closes the item. Esc closes it and undoes the "
                               "name you were typing. Notes save as you type."),
-    "pill": ("Pill", "Drag the bottom edge to show 1, 2 or 3 items. Hold Ctrl while dragging to move "
-                     "every pill snapped to this one. Double-click the side edge to fit the item's width."),
+    "pill": ("Pill", "Drag the bottom edge, or right-click, to show 1, 2 or 3 items. Hold Ctrl while "
+                     "dragging to move every pill snapped to this one."),
     "timer": ("Timer on", "Time runs on the top unticked step; ticking it starts the next. Click a step's "
                           "time to set a limit, or the total in the header for the whole checklist."),
 }
@@ -108,6 +114,25 @@ def steps_new_in(old_mode: str, new_mode: str, keys: dict | None = None) -> list
     intro = Step("intro", "basic", "", f"What {label} adds",
                  f"A short tour of the {len(new)} things {label} mode adds. Press Esc to stop any time.")
     return [_fmt(s, keys) for s in [intro, *new]]
+
+
+def whats_new_steps(version: str, mode: str, keys: dict | None = None) -> list[Step]:
+    """The new and changed steps of a version that this mode has, with a short intro."""
+    wanted = WHATS_NEW.get(version, [])
+    body = [s for s in STEPS if s.key in wanted and (s.feature == "basic" or modes.has(mode, s.feature))]
+    body.sort(key=lambda s: wanted.index(s.key))
+    if not body:
+        return []
+    intro = Step("intro", "basic", "", f"What's new in {version}",
+                 "A quick look at what's new: undo, a right-click menu for items, moving items between "
+                 "lists and more. Press Esc to stop any time.")
+    return [_fmt(s, keys or {}) for s in [intro, *body]]
+
+
+def should_offer_whats_new(settings: dict, version: str) -> bool:
+    """People who already took (or skipped) the tour get one invitation per version that has news."""
+    return (bool(settings.get("setup_done")) and bool(settings.get("tour_done"))
+            and version in WHATS_NEW and settings.get("whats_new_seen") != version)
 
 
 def should_offer_tour(settings: dict) -> bool:

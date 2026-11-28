@@ -10,14 +10,14 @@ import datetime as dt
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QCloseEvent, QColor, QFont, QGuiApplication, QIcon, QKeyEvent, QMouseEvent, QPainter,
-                           QPainterPath)
+from PySide6.QtGui import (QCloseEvent, QColor, QCursor, QFont, QGuiApplication, QIcon, QKeyEvent, QKeySequence, QMouseEvent,
+                           QPainter, QPainterPath, QShortcut)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPushButton, QSizeGrip, QSizePolicy, QStackedWidget, QStyle, QStyleOptionTab, QStylePainter,
                                QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import dates, diagnostics, links, themes
-from ..geometry import snap, touching_group
+from ..geometry import nearest_pill_count, snap, touching_group
 from ..store import Item
 from .common import (SIDE_EDGES, WM_NCLBUTTONDBLCLK, ClickableWidget, ElideLabel, TitleBar, edge_hit_test,
                      round_corners, set_prop, win_message)
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 FRAMELESS = Qt.WindowType.FramelessWindowHint
 PILL_LINE_H = 26
 WM_EXITSIZEMOVE = 0x0232
+WM_ENTERSIZEMOVE = 0x0231
 SNAP_PX = 10
 QT_MAX = 16777215
 
@@ -85,6 +86,57 @@ class ColorTabBar(QTabBar):
         self.app = app
         self._press = None
         self._dragging = False
+        # Items dragged onto a tab move into that list; hovering a moment switches to it (1.5.0).
+        self.setAcceptDrops(True)
+        self._hover_index = -1
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(500)
+        self._hover_timer.timeout.connect(self._switch_to_hovered)
+
+    def _switch_to_hovered(self) -> None:
+        if 0 <= self._hover_index < self.count() and self._hover_index != self.currentIndex():
+            self.setCurrentIndex(self._hover_index)
+
+    def dragEnterEvent(self, e) -> None:
+        from .listpage import ROW_MIME
+        if e.mimeData().hasFormat(ROW_MIME):
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e) -> None:
+        from .listpage import ROW_MIME, drop_copies
+        if not e.mimeData().hasFormat(ROW_MIME):
+            return
+        i = self.tabAt(e.position().toPoint())
+        if i != self._hover_index:
+            self._hover_index = i
+            self._hover_timer.start()
+        if i < 0:
+            e.ignore()
+            return
+        copy = drop_copies(self.app, e)
+        e.setDropAction(Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        e.accept()
+
+    def dragLeaveEvent(self, e) -> None:
+        self._hover_timer.stop()
+        self._hover_index = -1
+
+    def dropEvent(self, e) -> None:
+        from .listpage import ROW_MIME, drop_copies, item_ids
+        self._hover_timer.stop()
+        self._hover_index = -1
+        i = self.tabAt(e.position().toPoint())
+        ids = item_ids(e.mimeData()) if e.mimeData().hasFormat(ROW_MIME) else []
+        if i < 0 or not ids:
+            return
+        tab_id = self.tabData(i)
+        copy = drop_copies(self.app, e)
+        e.setDropAction(Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        e.accept()
+        if not copy and all((it := self.app.store.item(x)) is not None and it.tab_id == tab_id for x in ids):
+            return                                   # dropped on its own list's tab
+        QTimer.singleShot(0, lambda: self.app.move_items(ids, tab_id, copy, None, self.window()))
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
@@ -171,6 +223,12 @@ class DocketWindow(QWidget):
         self._resizing_myself = False
         self._pill_top_id: int | None = None
         self._pill_lines: list[QWidget] = []
+        self._sizing = False                    # Windows is resizing/moving the window (mouse held down)
+        # Undo / redo in every Docket window (text boxes keep their own Ctrl+Z while you type in them).
+        for keys, slot in (("Ctrl+Z", app.undo), ("Ctrl+Y", app.redo), ("Ctrl+Shift+Z", app.redo)):
+            sc = QShortcut(QKeySequence(keys), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(slot)
         self._line_widths: list[int] = []
         self.pill_only: list[QWidget] = []     # buttons that only exist on the pill
         self._pulse_left = 0
@@ -185,6 +243,10 @@ class DocketWindow(QWidget):
         self.pill_list = QWidget()
         self.pill_list.setObjectName("PillList")
         self.pill_list.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # Right-clicking the item lines of a pill gives the same menu as its title.
+        self.pill_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.pill_list.customContextMenuRequested.connect(
+            lambda pos: self.title.customContextMenuRequested.emit(pos))
         self._pill_lay = QVBoxLayout(self.pill_list)
         # The extra item lines must not set a minimum height for the pill, or Windows won't let the
         # bottom edge be dragged back up from 3 items to 1. The pill's height decides how many show.
@@ -307,22 +369,56 @@ class DocketWindow(QWidget):
         if not self.collapsed:
             return
         if self.pill_wraps():
-            # Dragging the bottom edge of a wrapping pill adds or removes an item.
-            fitted = self.title.height() + 2 + sum(w.height() for w in self._pill_lines) + \
-                (6 if self._pill_lines else 0)
-            count = self.pill_count()
-            if self.height() > fitted + 12:
-                count += 1
-            elif self.height() < fitted - 12:
-                count -= 1
-            self._pill_count = max(1, min(3, count))
+            # Dragging the bottom edge of a wrapping pill: show however many items (1-3) fit closest to
+            # where the edge was let go. (1.4.3 and earlier changed the count by at most one per drag
+            # and snapped back, so a 3-item pill couldn't get back to 1.)
+            dragged = self.height()
+            old_count = self.pill_count()
+            self._pill_count = 3
+            self.update_pill()                      # every line that could show, to measure them
+            heights = [w.height() for w in self._pill_lines]
+            base = self.title.height() + 2
+            count = nearest_pill_count(dragged, base, heights)
+            self._pill_count = count
+            if count != old_count:
+                diagnostics.note(f"pill resize (wrap): {getattr(self, '_size_start', '?')} -> {dragged} px, "
+                                 f"items {old_count} -> {count}, line heights {heights}")
             QTimer.singleShot(0, self.fit_pill_height)
             return
         one = self.pill_height(1)
         lines = max(1, min(3, round((self.height() - one) / PILL_LINE_H) + 1))
         want = self.pill_height(lines)
         if self.height() != want:
+            diagnostics.note(f"pill resize: {getattr(self, '_size_start', '?')} -> {self.height()} px, "
+                             f"snapped to {lines} item(s) ({want} px), minimum {self.minimumHeight()} px")
             self._resize_myself(QSize(self.width(), want))
+
+    def set_pill_count(self, n: int) -> None:
+        """Right-click a pill > Show 1 / 2 / 3 items."""
+        if not self.collapsed:
+            return
+        n = max(1, min(3, n))
+        diagnostics.note(f"pill set to {n} item(s) from the menu")
+        if self.pill_wraps():
+            self._pill_count = n
+            self.fit_pill_height()
+        else:
+            self._resize_myself(QSize(self.width(), self.pill_height(n)))
+            self.update_pill()
+        self._pill_timer.start()
+
+    def add_pill_menu(self, menu: QMenu) -> None:
+        """Pill-only lines for a right-click menu."""
+        if not self.collapsed:
+            return
+        sizes = menu.addMenu("Show")
+        now = self.pill_count()
+        for n in (1, 2, 3):
+            act = sizes.addAction(f"{n} item{'s' if n > 1 else ''}", lambda n=n: self.set_pill_count(n))
+            act.setCheckable(True)
+            act.setChecked(n == now)
+        menu.addAction("Open the full window", self.toggle_collapse)
+        menu.addSeparator()
 
     def drag_to(self, pos: QPoint) -> None:
         """Move while dragging by the title; pills snap to other windows and screen edges.
@@ -405,8 +501,13 @@ class DocketWindow(QWidget):
     # ---- native window bits ------------------------------------------------------
     def nativeEvent(self, event_type, message):
         msg = win_message(event_type, message)
-        if msg is not None and msg.message == WM_EXITSIZEMOVE and self.collapsed:
-            QTimer.singleShot(0, self.snap_height)
+        if msg is not None and msg.message == WM_ENTERSIZEMOVE:
+            self._sizing = True
+            self._size_start = self.height()
+        if msg is not None and msg.message == WM_EXITSIZEMOVE:
+            self._sizing = False
+            if self.collapsed:
+                QTimer.singleShot(0, self.snap_height)
         if msg is not None and msg.message == WM_NCLBUTTONDBLCLK and self.collapsed:
             if msg.wParam in SIDE_EDGES:
                 QTimer.singleShot(0, self.toggle_pill_width)
@@ -730,7 +831,7 @@ class DocketWindow(QWidget):
                 sum(b.width() + 2 for b in (self.pill_link, self.pill_ledger) if b.isVisible())
             name_w = max(60, self.width() - reserved - 8)
             self.title.setFixedHeight(max(40, self.title.name.needed_height(name_w) + 18))
-            room = self.pill_count() - 1
+            room = (3 if self._sizing else self.pill_count()) - 1
         else:
             self.title.setFixedHeight(40)
             room = max(0, (self.height() - self.title.height() - 8) // PILL_LINE_H)
@@ -809,6 +910,8 @@ class MainWindow(DocketWindow):
         self.logo.setMenu(app_menu)
         self.title = TitleBar("Docket", self.logo)
         self._wire_title()
+        self.title.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.title.customContextMenuRequested.connect(self._main_title_menu)
         self.theme_btn = icon_button("moon", "Dark mode")
         self.theme_btn.clicked.connect(app.toggle_dark)
         self.pin_btn = icon_button("pin", "Keep on top of other windows", checkable=True)
@@ -1197,6 +1300,13 @@ class MainWindow(DocketWindow):
         self.backup_label.setText(self.app.backup_status())
         self.update_pill()
 
+    def _main_title_menu(self, pos: QPoint) -> None:
+        if not self.collapsed:
+            return
+        menu = QMenu(self)
+        self.add_pill_menu(menu)
+        menu.exec(QCursor.pos())
+
     def flash(self, message: str) -> None:
         self.status.setText(message)
         self._flash_timer.start(3000)
@@ -1325,10 +1435,11 @@ class PopoutWindow(DocketWindow):
 
     def _title_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
+        self.add_pill_menu(menu)
         self.app.fill_list_menu(menu, self.tab_id, self)
         menu.addSeparator()
         menu.addAction("Put back in the main window", lambda: self.app.dock(self.tab_id))
-        menu.exec(self.title.mapToGlobal(pos))
+        menu.exec(QCursor.pos())
 
     # ---- drag onto the main tab bar to dock -------------------------------------------------------
     def _dragging(self, gpos: QPoint) -> None:

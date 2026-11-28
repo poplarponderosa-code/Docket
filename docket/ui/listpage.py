@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QDrag
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QInputDialog, QListWidget,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QInputDialog, QListWidget,
                                QListWidgetItem, QMenu,
                                QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QTimeEdit, QVBoxLayout, QWidget)
 
-from .. import capture, dates, links, themes
+from .. import capture, dates, diagnostics, links, themes
 from ..parser import parse_quick_add, take_link
 from ..timer import fmt_duration, fmt_limit, parse_duration
 from ..store import PRIORITIES, Item
@@ -361,6 +361,7 @@ class ItemRow(QFrame):
         self.checklist = page.is_checklist
         self.setObjectName("Row")
         self.setProperty("expanded", self.expanded)
+        self.setProperty("selected", item.id in page.selected)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         outer = QVBoxLayout(self)
@@ -370,11 +371,14 @@ class ItemRow(QFrame):
         self.top = ClickableWidget()
         self.top.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top.setMinimumHeight(40)
-        self.top.clicked.connect(self.toggle)
-        if self.checklist:
-            self.top.draggable = True
-            self.top.setToolTip("Click to open; drag to move this step")
-            self.top.drag_started.connect(lambda: page.start_drag(self))
+        self.top.clicked.connect(lambda: page.row_clicked(self))
+        self.top.draggable = True
+        self.top.setToolTip("Click to open · right-click for more · drag to move"
+                            + (" this step" if self.checklist else " to another list's tab"))
+        self.top.drag_started.connect(lambda: page.start_drag(self))
+        self.top.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.top.customContextMenuRequested.connect(
+            lambda pos: page.item_menu(self, self.top.mapToGlobal(pos)))
         top = QHBoxLayout(self.top)
         top.setContentsMargins(12, 0, 8, 0)
         top.setSpacing(8)
@@ -813,8 +817,7 @@ class ItemRow(QFrame):
 
     def _delete(self) -> None:
         self._notes_timer.stop()
-        self.app.store.delete_item(self.item.id)
-        self.app.flash(f"Deleted “{self.item.name}”")
+        self.app.delete_items([self.item.id], self.window())
 
     def flush(self) -> None:
         """Save anything typed but not yet stored (called before the row is rebuilt)."""
@@ -874,8 +877,12 @@ class RowsContainer(QWidget):
                 return row
         return None
 
+    def _from_elsewhere(self, e) -> bool:
+        ids = item_ids(e.mimeData())
+        return any((it := self.page.app.store.item(i)) is not None and it.tab_id != self.page.tab_id for i in ids)
+
     def dragEnterEvent(self, e) -> None:
-        if e.mimeData().hasFormat(ROW_MIME) and self.page.is_checklist:
+        if e.mimeData().hasFormat(ROW_MIME) and (self.page.is_checklist or self._from_elsewhere(e)):
             e.acceptProposedAction()
 
     def dragMoveEvent(self, e) -> None:
@@ -884,16 +891,19 @@ class RowsContainer(QWidget):
         self._scroll_step = self._edge_speed(e.position().toPoint().y())
         if self._scroll_step and not self._scroller.isActive():
             self._scroller.start()
-        rows = self.page.rows
-        row = self._target(e.position().toPoint().y())
-        if row is not None:
-            y = row.geometry().top()
-        else:
-            y = rows[-1].geometry().bottom() if rows else 0
-        self.line.setGeometry(10, max(0, y - 1), max(10, self.width() - 20), 3)
-        self.line.show()
-        self.line.raise_()
-        e.acceptProposedAction()
+        if self.page.is_checklist:              # a checklist keeps your order: show where it lands
+            rows = self.page.rows
+            row = self._target(e.position().toPoint().y())
+            if row is not None:
+                y = row.geometry().top()
+            else:
+                y = rows[-1].geometry().bottom() if rows else 0
+            self.line.setGeometry(10, max(0, y - 1), max(10, self.width() - 20), 3)
+            self.line.show()
+            self.line.raise_()
+        copy = drop_copies(self.page.app, e)
+        e.setDropAction(Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        e.accept()
 
     def dragLeaveEvent(self, e) -> None:
         self.line.hide()
@@ -904,15 +914,38 @@ class RowsContainer(QWidget):
         self._stop_scroll()
         if not e.mimeData().hasFormat(ROW_MIME):
             return
-        try:
-            item_id = int(bytes(e.mimeData().data(ROW_MIME)).decode())
-        except ValueError:
+        ids = item_ids(e.mimeData())
+        if not ids:
             return
-        row = self._target(e.position().toPoint().y())
-        before = row.item.id if row is not None else None
-        e.acceptProposedAction()
-        if before != item_id:
-            QTimer.singleShot(0, lambda: self.page.app.store.move_item(item_id, before))
+        copy = drop_copies(self.page.app, e)
+        e.setDropAction(Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        e.accept()
+        page, app = self.page, self.page.app
+        before = None
+        if page.is_checklist:
+            row = self._target(e.position().toPoint().y())
+            before = row.item.id if row is not None else None
+            if before in ids:
+                return
+        here = all((it := app.store.item(i)) is not None and it.tab_id == page.tab_id for i in ids)
+        if here and not copy:
+            if page.is_checklist:
+                QTimer.singleShot(0, lambda: app.store.place_items(ids, page.tab_id, before))
+            return
+        QTimer.singleShot(0, lambda: app.move_items(ids, page.tab_id, copy, before, page.window()))
+
+
+def item_ids(mime) -> list[int]:
+    """The items being dragged ("12,15,16")."""
+    try:
+        return [int(x) for x in bytes(mime.data(ROW_MIME)).decode().split(",") if x.strip()]
+    except ValueError:
+        return []
+
+
+def drop_copies(app, e) -> bool:
+    """Holding Ctrl while dropping copies instead of moving (Advanced and Pro)."""
+    return bool(app.has("drag_copy") and e.modifiers() & Qt.KeyboardModifier.ControlModifier)
 
 
 # ---------------------------------------------------------------------------
@@ -922,6 +955,9 @@ class ListPage(QWidget):
         self.app = app
         self.tab_id = tab_id
         self.expanded: set[int] = set()
+        self.selected: set[int] = set()        # Ctrl/Shift+click selection (1.5.0)
+        self.anchor: int | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # so Delete, Esc and Ctrl+A reach the list
         self.rows: list[ItemRow] = []
         self.draft_due = ""
         self.draft_end = ""
@@ -1047,19 +1083,189 @@ class ListPage(QWidget):
             self.refresh()
 
     def start_drag(self, row: "ItemRow") -> None:
-        if not self.is_checklist:
-            return
+        """Drag an item (or the selected items): within a checklist to reorder, or onto another list."""
         row.flush()
+        ids = self.selection_for(row, keep=True)
         mime = QMimeData()
-        mime.setData(ROW_MIME, str(row.item.id).encode())
+        mime.setData(ROW_MIME, ",".join(str(i) for i in ids).encode())
         drag = QDrag(row)
         drag.setMimeData(mime)
         pm = row.top.grab()
         drag.setPixmap(pm)
         drag.setHotSpot(QPoint(24, pm.height() // 2))
-        drag.exec(Qt.DropAction.MoveAction)
+        diagnostics.note(f"drag {len(ids)} item(s)")
+        drag.exec(Qt.DropAction.MoveAction | Qt.DropAction.CopyAction, Qt.DropAction.MoveAction)
         self.container.line.hide()
         self.container._stop_scroll()
+
+    # ---- selection (1.5.0) -------------------------------------------------------------------------
+    def visible_ids(self) -> list[int]:
+        return [r.item.id for r in self.rows]
+
+    def row_clicked(self, row: "ItemRow") -> None:
+        """Click: open the item. Ctrl+click / Shift+click select items (Advanced and Pro), like File Explorer."""
+        mods = QApplication.keyboardModifiers()
+        multi = self.app.has("multi_select")
+        iid = row.item.id
+        if multi and mods & Qt.KeyboardModifier.ControlModifier:
+            self.selected ^= {iid}
+            self.anchor = iid
+            self._after_select()
+            return
+        if multi and mods & Qt.KeyboardModifier.ShiftModifier:
+            order = self.visible_ids()
+            start = self.anchor if self.anchor in order else iid
+            a, b = sorted((order.index(start), order.index(iid)))
+            self.selected = set(order[a:b + 1])
+            self._after_select()
+            return
+        self.anchor = iid
+        if self.selected:
+            self.selected = set()
+            self.paint_selection()
+        row.toggle()
+
+    def _after_select(self) -> None:
+        self.paint_selection()
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def paint_selection(self) -> None:
+        for r in self.rows:
+            set_prop(r, "selected", r.item.id in self.selected)
+
+    def selection_for(self, row: "ItemRow", keep: bool = False) -> list[int]:
+        """The items an action applies to: the selection if row is in it, otherwise just row."""
+        if row.item.id in self.selected:
+            return [i for i in self.visible_ids() if i in self.selected]
+        if not keep:
+            self.selected = {row.item.id}
+            self.paint_selection()
+        return [row.item.id]
+
+    def clear_selection(self) -> None:
+        if self.selected:
+            self.selected = set()
+            self.paint_selection()
+
+    def keyPressEvent(self, e) -> None:
+        key, mods = e.key(), e.modifiers()
+        if key == Qt.Key.Key_Delete and self.selected:
+            ids = [i for i in self.visible_ids() if i in self.selected]
+            self.selected = set()
+            self.app.delete_items(ids, self.window())
+            return
+        if key == Qt.Key.Key_Escape and self.selected:
+            self.clear_selection()
+            return
+        if key == Qt.Key.Key_A and mods & Qt.KeyboardModifier.ControlModifier and self.app.has("multi_select"):
+            self.selected = set(self.visible_ids())
+            self._after_select()
+            return
+        super().keyPressEvent(e)
+
+    # ---- the item right-click menu (1.5.0) ---------------------------------------------------------
+    def item_menu(self, row: "ItemRow", at: QPoint) -> None:
+        row.flush()
+        ids = self.selection_for(row)
+        items = [it for it in (self.app.store.item(i) for i in ids) if it is not None]
+        if not items:
+            return
+        app, n, one = self.app, len(items), len(items) == 1
+        many = "" if one else f" {n} items"
+        menu = QMenu(self)
+        if one:
+            it = items[0]
+            menu.addAction("Close details" if it.id in self.expanded else "Open details", row.toggle)
+            menu.addAction("Rename", lambda: self.rename_item(it.id))
+            if it.link:
+                menu.addAction("Open link", lambda: app.open_link(it.link))
+            menu.addSeparator()
+        if not self.is_checklist:
+            today = dt.date.today()
+            dm = menu.addMenu("Due date")
+            for label, day in (("Today", today), ("Tomorrow", today + dt.timedelta(days=1)),
+                               ("Next week", today + dt.timedelta(days=7))):
+                dm.addAction(label, lambda d=day: app.set_items(ids, f"set the date of{many or ' 1 item'}",
+                                                                 due=d.isoformat(), end=""))
+            dm.addAction("Pick a date…", lambda: self._pick_date(ids))
+            dm.addSeparator()
+            dm.addAction("Clear", lambda: app.set_items(ids, "clear the date", due="", end=""))
+            pm = menu.addMenu("Priority")
+            for p, name in enumerate(PRIORITIES):
+                act = pm.addAction(dot_icon(themes.PRIORITY_COLORS[p], 10), name,
+                                   lambda p=p: app.set_items(ids, "change priority", priority=p))
+                act.setCheckable(True)
+                act.setChecked(all(i.priority == p for i in items))
+        elif self.categories_on and self.show_category:
+            cm = menu.addMenu("Category")
+            current = {i.category for i in items}
+            act = cm.addAction("None", lambda: app.set_items(ids, "change category", category=""))
+            act.setCheckable(True)
+            act.setChecked(current == {""})
+            cm.addSeparator()
+            for name in self.categories():
+                act = cm.addAction(name, lambda c=name: app.set_items(ids, "change category", category=c))
+                act.setCheckable(True)
+                act.setChecked(current == {name})
+        menu.addSeparator()
+        others = [t for t in app.store.tabs() if t.id != self.tab_id]
+        if others:
+            mv = menu.addMenu(f"Move{many} to")
+            cp = menu.addMenu(f"Copy{many} to")
+            for t in others:
+                icon = dot_icon(themes.list_color(t.color), 12)
+                mv.addAction(icon, t.name, lambda d=t.id: QTimer.singleShot(
+                    0, lambda: app.move_items(ids, d, False, None, self.window())))
+                cp.addAction(icon, t.name, lambda d=t.id: QTimer.singleShot(
+                    0, lambda: app.move_items(ids, d, True, None, self.window())))
+        menu.addAction("Move to top", lambda: app.move_items_to_end(ids, True))
+        menu.addAction("Move to bottom", lambda: app.move_items_to_end(ids, False))
+        menu.addAction("Duplicate", lambda: app.duplicate_items(ids))
+        menu.addAction("Copy text", lambda: self._copy_text(items))
+        menu.addSeparator()
+        all_done = all(i.done for i in items)
+        menu.addAction(("Mark not done" if all_done else "Mark done") + ("" if one else f" ({n})"),
+                       lambda: app.tick_items(ids, not all_done))
+        menu.addAction("Delete" + ("" if one else f" {n} items"),
+                       lambda: QTimer.singleShot(0, lambda: app.delete_items(ids, self.window())))
+        menu.exec(at)
+
+    def _copy_text(self, items: list[Item]) -> None:
+        from ..importer import plain_text
+        QApplication.clipboard().setText(plain_text(items).rstrip("\n"))
+        self.app.flash("Copied")
+
+    def rename_item(self, item_id: int) -> None:
+        self.expanded.add(item_id)
+        self.refresh()
+        for r in self.rows:
+            if r.item.id == item_id and r.panel is not None:
+                r.name_edit.setFocus()
+                r.name_edit.selectAll()
+                break
+
+    def _pick_date(self, ids: list[int]) -> None:
+        from PySide6.QtWidgets import QCalendarWidget, QDialogButtonBox
+        first = self.app.store.item(ids[0])
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Due date")
+        v = QVBoxLayout(dlg)
+        cal = QCalendarWidget()
+        cal.setGridVisible(False)
+        if first is not None and first.due:
+            d = dt.date.fromisoformat(first.due)
+            from PySide6.QtCore import QDate
+            cal.setSelectedDate(QDate(d.year, d.month, d.day))
+        v.addWidget(cal)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        cal.activated.connect(lambda _d: dlg.accept())
+        v.addWidget(buttons)
+        if dlg.exec():
+            q = cal.selectedDate()
+            day = dt.date(q.year(), q.month(), q.day())
+            self.app.set_items(ids, "set the date", due=day.isoformat(), end="")
 
     @property
     def timer_on(self) -> bool:
@@ -1387,6 +1593,7 @@ class ListPage(QWidget):
         items = self.sorted_items()
         live_ids = {i.id for i in items}
         self.expanded &= live_ids
+        self.selected &= live_ids
         for i, it in enumerate(items):
             row = ItemRow(self, it)
             self.rows_layout.insertWidget(i, row)

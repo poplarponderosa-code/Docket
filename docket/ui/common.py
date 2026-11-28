@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QMouseEvent, QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDateEdit, QHBoxLayout, QLabel, QPlainTextEdit, QSizePolicy,
-                               QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDateEdit, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
+                               QPushButton, QSizePolicy, QWidget)
 
 NONE_DATE = QDate(2000, 1, 1)
 
@@ -175,6 +175,17 @@ class GrowEdit(QPlainTextEdit):
     def insert(self, text: str) -> None:
         self.insertPlainText(text)
 
+    def event(self, e) -> bool:
+        # Ctrl+Z / Ctrl+Y: the box's own undo while it has typing to undo, otherwise Docket's undo.
+        if e.type() == QEvent.Type.ShortcutOverride:
+            from PySide6.QtGui import QKeySequence
+            doc = self.document()
+            if (e.matches(QKeySequence.StandardKey.Undo) and not doc.isUndoAvailable()) or \
+                    (e.matches(QKeySequence.StandardKey.Redo) and not doc.isRedoAvailable()):
+                e.ignore()
+                return False
+        return super().event(e)
+
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key.Key_Escape and self.on_escape is not None:
             self.on_escape()
@@ -215,6 +226,62 @@ class GrowEdit(QPlainTextEdit):
         height = min(max(one, lines_h), one * self.max_lines) + margin
         if self.height() != height:
             self.setFixedHeight(height)
+
+
+class ActionToast(QFrame):
+    """A small message at the bottom of a window, with an optional button (Undo). Fades after a while."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setObjectName("ActionToast")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(14, 6, 6, 6)
+        h.setSpacing(8)
+        self.text = QLabel()
+        self.text.setObjectName("ActionToastText")
+        h.addWidget(self.text)
+        self.button = QPushButton()
+        self.button.setObjectName("LinkBtn")
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.button.clicked.connect(self._clicked)
+        h.addWidget(self.button)
+        self._callback = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def show_message(self, message: str, action: str, callback, window: QWidget | None) -> None:
+        self.text.setText(message)
+        self._callback = callback
+        self.button.setText(action)
+        self.button.setVisible(bool(action and callback))
+        self.adjustSize()
+        if window is not None:
+            g = window.frameGeometry()
+            x = g.center().x() - self.width() // 2
+            y = g.bottom() - self.height() - 36
+            if g.height() < self.height() + 60:          # a pill: just below it
+                y = g.bottom() + 6
+            self.move(x, y)
+        else:
+            screen = QApplication.primaryScreen()
+            if screen is not None:
+                a = screen.availableGeometry()
+                self.move(a.center().x() - self.width() // 2, a.bottom() - self.height() - 40)
+        self.show()
+        round_corners(self)
+        self.raise_()
+        self._timer.start(6000 if action else 2500)
+
+    def _clicked(self) -> None:
+        cb, self._callback = self._callback, None
+        self.hide()
+        if cb is not None:
+            cb()
 
 
 class EscFilter(QObject):
