@@ -180,6 +180,14 @@ QTabWidget#SettingsTabs QTabBar::tab:hover {{ color: {p['text']}; }}
 QToolButton#CaptureList {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 5px 8px;
     background: {p['win']}; color: {p['text']}; }}
 QToolButton#CaptureList:hover {{ background: {p['hover']}; }}
+QToolButton#ListPicker {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 4px 8px;
+    background: {p['surface']}; color: {p['text']}; font-weight: 600; text-align: left; }}
+QToolButton#ListPicker:hover, QToolButton#ListPicker[drop="true"] {{ border-color: {p['accent']}; }}
+QToolButton#ListPicker::menu-indicator {{ image: none; width: 0px; }}
+QPushButton#DateField {{ background: {p['win']}; text-align: left; padding: 4px 8px; min-height: 20px; }}
+QPushButton#DateField[empty="true"] {{ color: {p['muted']}; }}
+QPushButton#DateField:hover, QPushButton#DateField:focus {{ border-color: {p['accent']}; }}
+#Row QPushButton#DateField, #Popup QPushButton#DateField {{ background: {p['surface']}; }}
 #ActionToast {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 10px; }}
 #ActionToastText {{ color: {p['text']}; }}
 #CaptureAsk {{ background: {p['surface']}; border: 1px solid {p['accent']}; border-radius: 8px; }}

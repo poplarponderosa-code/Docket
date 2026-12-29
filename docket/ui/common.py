@@ -1,14 +1,17 @@
 """Small shared widgets and Windows helpers."""
 from __future__ import annotations
 
+import datetime as dt
 import sys
 
 from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QMouseEvent, QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDateEdit, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QWidget)
+from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-NONE_DATE = QDate(2000, 1, 1)
+from .. import dates
+from ..parser import parse_day
+from .icons import apply_icon
 
 
 def repolish(w: QWidget) -> None:
@@ -36,33 +39,160 @@ def round_corners(w: QWidget) -> None:
         pass
 
 
-class OptionalDateEdit(QDateEdit):
-    """A date box that can also be empty ("No date")."""
+def _to_date(iso: str) -> dt.date | None:
+    return dates.from_iso(iso)
 
-    def __init__(self, parent: QWidget | None = None, empty_text: str = "No date"):
-        super().__init__(parent)
-        self.setCalendarPopup(True)
-        self.setMinimumDate(NONE_DATE)
-        self.setSpecialValueText(empty_text)
-        self.setDisplayFormat("MMM d, yyyy")
-        self.setDate(NONE_DATE)
+
+def _day_text(d: dt.date) -> str:
+    return f"{d:%a}, {dates.fmt(d)}, {d.year}"
+
+
+class DayPicker(QFrame):
+    """The calendar a DateField opens: type a date the way quick add takes it, or click a day.
+
+    Nothing changes until a day is picked; Esc or clicking elsewhere leaves the date alone."""
+
+    picked = Signal(str)          # ISO date, or "" for Clear
+
+    def __init__(self, parent: QWidget, value: str, after: str = "", empty_text: str = "No date"):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.setObjectName("Popup")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.after = _to_date(after)          # the end of a range has to come after its start
+        self._done = False
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 10, 10, 10)
+        v.setSpacing(6)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("Type a date: fri, dec 5, 12/5…")
+        self.edit.textChanged.connect(self._typed)
+        self.edit.returnPressed.connect(self._entered)
+        v.addWidget(self.edit)
+        self.hint = QLabel()
+        self.hint.setObjectName("Hint")
+        v.addWidget(self.hint)
+        self.cal = QCalendarWidget()
+        self.cal.setGridVisible(False)
+        self.cal.setDateEditEnabled(False)    # typing goes in the box above
+        self.cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        if self.after is not None:
+            first = self.after + dates.ONE_DAY
+            self.cal.setMinimumDate(QDate(first.year, first.month, first.day))
+        self._current = _to_date(value)
+        start = self._current or (self.after + dates.ONE_DAY if self.after else dt.date.today())
+        self.cal.setSelectedDate(QDate(start.year, start.month, start.day))
+        self.cal.clicked.connect(self._clicked)
+        self.cal.activated.connect(self._clicked)
+        v.addWidget(self.cal)
+        row = QHBoxLayout()
+        today = QPushButton("Today")
+        today.clicked.connect(lambda: self._pick(dt.date.today()))
+        clear = QPushButton("Clear")
+        clear.clicked.connect(lambda: self._pick(None))
+        for b in (today, clear):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        if not self._allowed(dt.date.today()):
+            today.hide()
+        if not value:
+            clear.hide()
+        self._empty_text = empty_text
+        EscFilter(self.edit, self.close)
+        self._typed("")
+
+    def _allowed(self, day: dt.date) -> bool:
+        return self.after is None or day > self.after
+
+    def _read(self) -> dt.date | None:
+        return parse_day(self.edit.text(), dt.date.today(), self.after)
+
+    def _typed(self, _text: str) -> None:
+        if not self.edit.text().strip():
+            self.hint.setText(_day_text(self._current) if self._current else self._empty_text)
+            return
+        day = self._read()
+        if day is None:
+            self.hint.setText("Try fri, tomorrow, dec 5 or 12/5")
+        elif not self._allowed(day):
+            self.hint.setText(f"Pick a day after {dates.fmt(self.after)}")
+        else:
+            self.hint.setText(f"{_day_text(day)}: press Enter")
+            self.cal.setSelectedDate(QDate(day.year, day.month, day.day))
+
+    def _entered(self) -> None:
+        if not self.edit.text().strip():
+            self.close()
+            return
+        day = self._read()
+        if day is not None and self._allowed(day):
+            self._pick(day)
+
+    def _clicked(self, d: QDate) -> None:
+        self._pick(dt.date(d.year(), d.month(), d.day()))
+
+    def _pick(self, day: dt.date | None) -> None:
+        if self._done:                        # a double-click reports the day twice
+            return
+        self._done = True
+        self.picked.emit(day.isoformat() if day else "")
+        self.close()
+
+    def show_under(self, anchor: QWidget) -> None:
+        self.adjustSize()
+        pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 4))
+        screen = anchor.screen().availableGeometry()
+        pos.setX(max(screen.left() + 4, min(pos.x(), screen.right() - self.width() - 4)))
+        if pos.y() + self.height() > screen.bottom():
+            pos.setY(max(screen.top() + 4, anchor.mapToGlobal(QPoint(0, 0)).y() - self.height() - 4))
+        self.move(pos)
+        self.show()
+        self.edit.setFocus()
+
+
+class DateField(QPushButton):
+    """A date box that can be empty. Clicking anywhere on it opens the calendar (DayPicker)."""
+
+    dateChanged = Signal()
+
+    def __init__(self, empty_text: str = "No date", after=None):
+        super().__init__()
+        self.setObjectName("DateField")
+        self.empty_text = empty_text
+        self.after = after                    # for the end of a range: returns the start's ISO date
+        self._iso = ""
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to pick or type a date")
         self.setMinimumWidth(122)
+        self.setProperty("iconName", "calendar")
+        apply_icon(self)
+        self.clicked.connect(self.open_picker)
+        self._show()
 
     def iso(self) -> str:
-        d = self.date()
-        return "" if d == NONE_DATE else d.toString("yyyy-MM-dd")
+        return self._iso
 
     def set_iso(self, value: str) -> None:
-        self.blockSignals(True)
-        d = QDate.fromString(value, "yyyy-MM-dd") if value else NONE_DATE
-        self.setDate(d if d.isValid() else NONE_DATE)
-        self.blockSignals(False)
+        """Set the date without announcing a change."""
+        self._iso = value if _to_date(value) else ""
+        self._show()
 
-    def mousePressEvent(self, e: QMouseEvent) -> None:
-        # Open the calendar on today rather than on the "empty" year 2000.
-        if self.date() == NONE_DATE:
-            self.setDate(QDate.currentDate())
-        super().mousePressEvent(e)
+    def _show(self) -> None:
+        d = _to_date(self._iso)
+        self.setText(f"{dates.fmt(d)}, {d.year}" if d else self.empty_text)
+        set_prop(self, "empty", d is None)
+
+    def open_picker(self) -> None:
+        picker = DayPicker(self, self._iso, self.after() if self.after is not None else "", self.empty_text)
+        picker.picked.connect(self._picked)
+        picker.show_under(self)
+
+    def _picked(self, iso: str) -> None:
+        if iso != self._iso:
+            self.set_iso(iso)
+            self.dateChanged.emit()
 
 
 class ElideLabel(QLabel):

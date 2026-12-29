@@ -9,6 +9,7 @@
 # For a checklist with its timer on, add "timer" and/or a total time: [checklist, teal, timer, limit 3h]
 # Lines starting with "> " right under the name line are the list's description.
 # A step's time limit goes after a " | ": Paint terrain | limit 45m
+# A step that keeps timing while the PC is locked or asleep: Render the preview | keep timing
 # A link (web address, folder or file) for an item: Map files | link C:\Maps\River Valley
 #   (in the simple style a web address is picked up on its own: check https://example.com fri)
 # Checklist categories: a line "@categories: Terrain; Roads; Assets" under the name line,

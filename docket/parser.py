@@ -227,6 +227,19 @@ def parse_date_expr(text: str, today: dt.date) -> tuple[dt.date, dt.date | None]
     return None
 
 
+def parse_day(text: str, today: dt.date, ref: dt.date | None = None) -> dt.date | None:
+    """One day typed into a date box: "fri", "dec 5", "12/5", "2026-12-05". For the end of a range,
+    ref is its start, so "28" means the 28th that follows it. A phrase like "next week" gives its first day."""
+    s = " ".join(text.lower().strip().rstrip(",.").split())
+    if not s:
+        return None
+    day = parse_single(s, today, ref=ref)
+    if day is None:
+        found = parse_date_expr(s, today)
+        day = found[0] if found else None
+    return day
+
+
 def parse_quick_add(text: str, today: dt.date | None = None) -> QuickAdd:
     today = today or dt.date.today()
     priority = None

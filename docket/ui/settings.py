@@ -112,6 +112,10 @@ class SettingsDialog(QDialog):
                                    "dot. On: the whole tab, the list's own window title and its pill are tinted."))
         else:
             v.addWidget(self._hint("Each list has its own colour: right-click its tab > Colour."))
+        v.addWidget(self._section("LISTS BAR"))
+        v.addWidget(self._check("Show lists in a drop-down instead of tabs", "tabs_dropdown"))
+        v.addWidget(self._hint("Click the list's name to switch lists. Right-click it for everything a tab's "
+                               "right-click menu has, plus Move up and Move down."))
         v.addWidget(self._section("PILLS"))
         v.addWidget(self._check("Keep pills on top", "pill_on_top"))
         prow = QHBoxLayout()
@@ -291,6 +295,10 @@ class SettingsDialog(QDialog):
                                    "on the top unticked step; ticking it starts the next one. Click a step's time "
                                    "to give it a limit, and the total in the header for the whole checklist."))
             v.addWidget(self._check("Play a sound when time's up", "timer_sound"))
+            v.addWidget(self._check("Keep the timer running when the PC locks or sleeps", "timer_keep_running"))
+            v.addWidget(self._hint("Off: the timer pauses, and Docket asks whether to resume when you're back. To "
+                                   "keep just one step going, like a long render, open the step and tick Keep "
+                                   "timing. Shutting down or quitting Docket still pauses the timer."))
             v.addWidget(self._section("TIME LOGS"))
             v.addWidget(self._field_label("Time logs folder (saved when you tick the last step)"))
             self.log_folder.setReadOnly(True)

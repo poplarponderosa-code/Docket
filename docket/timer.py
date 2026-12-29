@@ -8,6 +8,8 @@ How it behaves:
 * A time limit (on a step or the whole checklist) only changes what's shown
   (time left, then overtime) and raises one alert when it's reached.
 * Only one checklist's timer runs at a time.
+* Locking the PC or putting it to sleep pauses the timer, unless the setting for every
+  checklist, or the running step's own "keep timing" option, says to carry on.
 
 No Qt in here; the app calls these and refreshes the screen.
 """
@@ -255,11 +257,18 @@ class TimerEngine:
             if tab.timer_running:
                 self.store.update_tab(tab.id, quiet=True, dirty=False, heartbeat=stamp)
 
-    def pause_all(self, at: dt.datetime | None = None) -> list[Tab]:
-        """PC locked or asleep: pause, counting time only up to `at`."""
+    def keeps_timing(self, tab_id: int) -> bool:
+        """The step being timed is set to carry on while the PC is locked or asleep."""
+        return any(i.run_from and i.keep_timing for i in self.store.items(tab_id))
+
+    def pause_all(self, at: dt.datetime | None = None, keep_all: bool = False) -> list[Tab]:
+        """PC locked or asleep: pause, counting time only up to `at`. Leaves the timer running when
+        keep_all is on (the setting) or the step being timed has its own "keep timing" option."""
         paused = []
+        if keep_all:
+            return paused
         for tab in self.store.tabs():
-            if tab.timer_running:
+            if tab.timer_running and not self.keeps_timing(tab.id):
                 self.pause(tab.id, at)
                 paused.append(tab)
         return paused

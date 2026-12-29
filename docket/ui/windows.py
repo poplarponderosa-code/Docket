@@ -190,6 +190,80 @@ class ColorTabBar(QTabBar):
             p.drawControl(QStyle.ControlElement.CE_TabBarTabLabel, opt)
 
 
+class ListPicker(QToolButton):
+    """The drop-down that stands in for the tabs (Settings > Appearance): shows the open list's name;
+    click it for every list. Items dropped on it ask which list they should go to."""
+
+    MAX_W = 340
+
+    def __init__(self, main: "MainWindow"):
+        super().__init__()
+        self.main = main
+        self._name = ""
+        self.setObjectName("ListPicker")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(10, 10))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.lists_menu = QMenu(self)
+        self.lists_menu.aboutToShow.connect(lambda: main.fill_list_picker(self.lists_menu))
+        self.setMenu(self.lists_menu)
+        self.setAcceptDrops(True)
+
+    def set_list(self, name: str, icon: QIcon, tip: str) -> None:
+        self._name = name
+        self.setIcon(icon)
+        self.setToolTip(tip)
+        self._fit()
+        self.updateGeometry()
+
+    def _extra(self) -> int:
+        return 10 + 6 + 2 * 9 + self.fontMetrics().horizontalAdvance("  ▾") + 8     # dot, gaps, padding, arrow
+
+    def sizeHint(self) -> QSize:
+        w = self.fontMetrics().horizontalAdvance(self._name) + self._extra()
+        return QSize(min(self.MAX_W, max(90, w)), 28)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(90, 28)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self) -> None:
+        room = max(20, self.width() - self._extra())
+        shown = self.fontMetrics().elidedText(self._name, Qt.TextElideMode.ElideRight, room)
+        self.setText(shown.replace("&", "&&") + "  ▾")
+
+    def dragEnterEvent(self, e) -> None:
+        from .listpage import ROW_MIME
+        if e.mimeData().hasFormat(ROW_MIME):
+            set_prop(self, "drop", True)
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e) -> None:
+        from .listpage import ROW_MIME, drop_copies
+        if e.mimeData().hasFormat(ROW_MIME):
+            e.setDropAction(Qt.DropAction.CopyAction if drop_copies(self.main.app, e) else Qt.DropAction.MoveAction)
+            e.accept()
+
+    def dragLeaveEvent(self, e) -> None:
+        set_prop(self, "drop", False)
+
+    def dropEvent(self, e) -> None:
+        from .listpage import ROW_MIME, drop_copies, item_ids
+        set_prop(self, "drop", False)
+        ids = item_ids(e.mimeData()) if e.mimeData().hasFormat(ROW_MIME) else []
+        if not ids:
+            return
+        copy = drop_copies(self.main.app, e)
+        e.setDropAction(Qt.DropAction.CopyAction if copy else Qt.DropAction.MoveAction)
+        e.accept()
+        QTimer.singleShot(50, lambda: self.main.choose_drop_list(ids, copy))      # once the drag has ended
+
+
 class DocketWindow(QWidget):
     """Shared behaviour: frameless, edge resizing, pill mode, keep-on-top."""
 
@@ -958,6 +1032,18 @@ class MainWindow(DocketWindow):
         self._rename_editor: RenameEdit | None = None
         self.tabs.installEventFilter(self)
         tr.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignBottom)
+        self._tab_row_lay = tr
+        # The drop-down that can stand in for the tabs. The tab bar stays underneath, hidden, and still
+        # holds which lists there are, their order and the open one, so everything else works as before.
+        self.list_picker = ListPicker(self)
+        self.list_picker.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list_picker.customContextMenuRequested.connect(
+            lambda pos: self._show_tab_menu(self.tabs.currentIndex(), self.list_picker.mapToGlobal(pos)))
+        tr.addWidget(self.list_picker, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.picker_popout = icon_button("popout", "Open this list in its own window", size=28)
+        self.picker_popout.clicked.connect(
+            lambda: self.current_tab_id() is not None and app.pop_out(self.current_tab_id()))
+        tr.addWidget(self.picker_popout, 0, Qt.AlignmentFlag.AlignVCenter)
         self.add_tab_btn = icon_button("plus", "New list (the arrow has more choices)", size=28)
         self.add_tab_btn.setFixedSize(42, 28)
         self.add_tab_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -968,6 +1054,7 @@ class MainWindow(DocketWindow):
         tr.addWidget(self.add_tab_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         tr.addStretch(1)
         body.addWidget(self.tab_row)
+        self.apply_list_picker()
 
         self.stack = QStackedWidget()
         self.placeholder = QLabel("Every list is in its own window right now.\n"
@@ -1056,6 +1143,8 @@ class MainWindow(DocketWindow):
         return tab.color if tab else ""
 
     def extra_min_width(self) -> int:
+        if self.picker_on():
+            return self.list_picker.sizeHint().width() + 120
         return self.tabs.sizeHint().width() + 80
 
     def mode_changed(self) -> None:
@@ -1087,6 +1176,8 @@ class MainWindow(DocketWindow):
         return zone.contains(gpos)
 
     def drop_index(self, gpos: QPoint) -> int:
+        if self.picker_on():
+            return self.tabs.count()
         i = self.tabs.tabAt(self.tabs.mapFromGlobal(gpos))
         return i if i >= 0 else self.tabs.count()
 
@@ -1118,6 +1209,74 @@ class MainWindow(DocketWindow):
             elif t == QEvent.Type.MouseButtonRelease:
                 self._drag_tid = None
         return super().eventFilter(obj, ev)
+
+    # ---- lists in a drop-down instead of tabs --------------------------------------------------------
+    def picker_on(self) -> bool:
+        return bool(self.app.settings.get("tabs_dropdown"))
+
+    def apply_list_picker(self) -> None:
+        """Show the tabs or the drop-down, whichever Settings says."""
+        self._drop_rename_editor()
+        on = self.picker_on()
+        self.tabs.setVisible(not on)
+        self.list_picker.setVisible(on)
+        self.picker_popout.setVisible(on)
+        self._tab_row_lay.setContentsMargins(8, 4 if on else 2, 8, 5 if on else 0)
+        self._sync_list_picker()
+
+    def _list_count(self, tab) -> str:
+        if tab.is_checklist:
+            items = self.app.store.items(tab.id)
+            return f"{sum(1 for it in items if it.done)}/{len(items)}"
+        return f"{open_count(self.app, tab.id)} open"
+
+    def _sync_list_picker(self) -> None:
+        tid = self.current_tab_id()
+        tab = self.app.store.tab(tid) if tid is not None else None
+        self.picker_popout.setEnabled(tab is not None)
+        self.list_picker.setEnabled(tab is not None)
+        if tab is None:
+            self.list_picker.set_list("No lists here", QIcon(), "")
+            self.list_picker.setStyleSheet("")
+            return
+        self.list_picker.set_list(tab.name, dot_icon(themes.list_color(tab.color), 10),
+                                  f"{tab.name}: {self._list_count(tab)}. Click to switch lists, right-click for more.")
+        self.list_picker.setStyleSheet(
+            f"#ListPicker {{ background: {themes.tint(tab.color, 0.40)}; }}" if self.app.tint_on() else "")
+
+    def fill_list_picker(self, menu: QMenu) -> None:
+        menu.clear()
+        current = self.current_tab_id()
+        for i in range(self.tabs.count()):
+            tab = self.app.store.tab(self.tabs.tabData(i))
+            if tab is None:
+                continue
+            act = menu.addAction(dot_icon(themes.list_color(tab.color), 12),
+                                 f"{tab.name.replace('&', '&&')}\t{self._list_count(tab)}",
+                                 lambda t=tab.id: self.select_list(t))
+            if tab.id == current:
+                menu.setDefaultAction(act)           # shown in bold
+
+    def select_list(self, tab_id: int) -> None:
+        for i in range(self.tabs.count()):
+            if self.tabs.tabData(i) == tab_id:
+                self.tabs.setCurrentIndex(i)
+                return
+
+    def choose_drop_list(self, ids: list[int], copy: bool) -> None:
+        """Items were dropped on the drop-down: ask which list they go to."""
+        first = self.app.store.item(ids[0])
+        if first is None:
+            return
+        menu = QMenu(self)
+        for tab in self.app.store.tabs():
+            if tab.id != first.tab_id:
+                menu.addAction(dot_icon(themes.list_color(tab.color), 12),
+                               ("Copy to " if copy else "Move to ") + tab.name.replace("&", "&&"),
+                               lambda t=tab.id: QTimer.singleShot(
+                                   0, lambda: self.app.move_items(ids, t, copy, None, self)))
+        if not menu.isEmpty():
+            menu.exec(self.list_picker.mapToGlobal(QPoint(0, self.list_picker.height())))
 
     # ---- tabs -------------------------------------------------------------------------------------
     def current_tab_id(self) -> int | None:
@@ -1176,6 +1335,7 @@ class MainWindow(DocketWindow):
                 self.tabs.setTabIcon(i, QIcon() if self.app.tint_on()
                                      else dot_icon(themes.list_color(tab.color), 10))
         self.tabs.update()
+        self._sync_list_picker()
 
     def update_tab_labels(self) -> None:
         for i in range(self.tabs.count()):
@@ -1194,6 +1354,7 @@ class MainWindow(DocketWindow):
                 n = open_count(self.app, tid)
                 self.tabs.setTabToolTip(i, f"{tab.name}: {n} open. Double-click to rename, "
                                            "drag out for its own window, right-click for more.")
+        self._sync_list_picker()
         self.update_footer()
 
     def _on_current_changed(self, index: int) -> None:
@@ -1204,6 +1365,7 @@ class MainWindow(DocketWindow):
         self.stack.setCurrentWidget(page if page is not None else self.placeholder)
         if tid is not None:
             self.app.store.set_setting("current_tab", tid)
+        self._sync_list_picker()
         self.update_footer()
         self.apply_tint()
 
@@ -1238,8 +1400,15 @@ class MainWindow(DocketWindow):
         tab = self.app.store.tab(tid)
         if not tab:
             return
-        editor = RenameEdit(tab.name, self.tabs)
-        editor.setGeometry(self.tabs.tabRect(index).adjusted(4, 3, -4, -3))
+        if self.picker_on():
+            self.tabs.setCurrentIndex(index)
+            box = self.list_picker
+            editor = RenameEdit(tab.name, self.tab_row)          # over the drop-down, wide enough to type in
+            editor.setGeometry(box.x(), box.y(), min(max(220, box.width()), self.tab_row.width() - 2 * box.x()),
+                               box.height())
+        else:
+            editor = RenameEdit(tab.name, self.tabs)
+            editor.setGeometry(self.tabs.tabRect(index).adjusted(4, 3, -4, -3))
         editor.selectAll()
         editor.show()
         self.activateWindow()
@@ -1258,12 +1427,19 @@ class MainWindow(DocketWindow):
         editor.finished.connect(finish)
 
     def _tab_menu(self, pos: QPoint) -> None:
-        index = self.tabs.tabAt(pos)
+        self._show_tab_menu(self.tabs.tabAt(pos), self.tabs.mapToGlobal(pos))
+
+    def _show_tab_menu(self, index: int, gpos: QPoint) -> None:
         menu = QMenu(self)
         if index >= 0:
             tid = self.tabs.tabData(index)
             menu.addAction("Rename", lambda: self.start_rename(index))
             menu.addAction("Open in its own window", lambda: self.app.pop_out(tid))
+            if self.picker_on():                 # there are no tabs to drag into a new order
+                up = menu.addAction("Move up", lambda: self.tabs.moveTab(index, index - 1))
+                up.setEnabled(index > 0)
+                down = menu.addAction("Move down", lambda: self.tabs.moveTab(index, index + 1))
+                down.setEnabled(index < self.tabs.count() - 1)
             menu.addSeparator()
             self.app.fill_list_menu(menu, tid, self)
             menu.addSeparator()
@@ -1273,7 +1449,7 @@ class MainWindow(DocketWindow):
         if index >= 0:
             menu.addSeparator()
             menu.addAction("Delete list…", lambda: self.app.delete_tab(tid, self))
-        menu.exec(self.tabs.mapToGlobal(pos))
+        menu.exec(gpos)
 
     # ---- footer ----------------------------------------------------------------------------------
     def update_footer(self) -> None:

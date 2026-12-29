@@ -15,7 +15,7 @@ from .. import capture, dates, diagnostics, links, themes
 from ..parser import parse_quick_add, take_link
 from ..timer import fmt_duration, fmt_limit, parse_duration
 from ..store import PRIORITIES, Item
-from .common import ClickableWidget, ClickLabel, ElideLabel, EscFilter, GrowEdit, OptionalDateEdit, repolish, set_prop
+from .common import ClickableWidget, ClickLabel, ElideLabel, DateField, EscFilter, GrowEdit, repolish, set_prop
 from .icons import dot_icon, icon_button, make_icon, set_icon_name
 
 if TYPE_CHECKING:
@@ -88,11 +88,11 @@ class DatePopup(QFrame):
         fields = QHBoxLayout()
         fields.setSpacing(8)
         start_box, self.start_label = self._field("Due")
-        self.start = OptionalDateEdit()
+        self.start = DateField()
         self.start.set_iso(due)
         start_box.addWidget(self.start)
         end_box, _ = self._field("End")
-        self.end = OptionalDateEdit(empty_text="Pick end")
+        self.end = DateField("Pick end", after=self.start.iso)
         self.end.set_iso(end)
         end_box.addWidget(self.end)
         self.end_wrap = QWidget()
@@ -149,7 +149,7 @@ class DatePopup(QFrame):
         self._emit()
 
     def _dates_edited(self) -> None:
-        if self.end.iso() and self.start.iso() and self.end.iso() < self.start.iso():
+        if self.end.iso() and self.start.iso() and self.end.iso() <= self.start.iso():
             self.end.set_iso("")
         self._emit()
 
@@ -408,13 +408,16 @@ class ItemRow(QFrame):
         self.bell_icon = QLabel()
         self.notes_icon.setToolTip("Has notes")
         self.bell_icon.setToolTip("Reminder on")
+        self.keep_icon = QLabel()
+        self.keep_icon.setToolTip("Keeps timing while the PC is locked or asleep")
         nc.addWidget(self.name, 1)
         nc.addWidget(self.link_btn, 0, Qt.AlignmentFlag.AlignTop if self.wrap else Qt.AlignmentFlag.AlignVCenter)
         nc.addWidget(self.notes_icon, 0, Qt.AlignmentFlag.AlignTop if self.wrap else Qt.AlignmentFlag.AlignVCenter)
         nc.addWidget(self.bell_icon, 0, Qt.AlignmentFlag.AlignTop if self.wrap else Qt.AlignmentFlag.AlignVCenter)
+        nc.addWidget(self.keep_icon, 0, Qt.AlignmentFlag.AlignTop if self.wrap else Qt.AlignmentFlag.AlignVCenter)
         if self.wrap:
             self.name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            for icon in (self.notes_icon, self.bell_icon):
+            for icon in (self.notes_icon, self.bell_icon, self.keep_icon):
                 icon.setFixedHeight(self.fontMetrics().height() + 2)
 
         self.pri = QPushButton()
@@ -505,6 +508,8 @@ class ItemRow(QFrame):
         muted, accent = themes.current["muted"], themes.current["accent"]
         self.notes_icon.setPixmap(make_icon("notes", muted, 12).pixmap(12, 12))
         self.bell_icon.setPixmap(make_icon("bell", accent, 12).pixmap(12, 12))
+        self.keep_icon.setPixmap(make_icon("stopwatch", accent, 12).pixmap(12, 12))
+        self.keep_icon.setVisible(it.keep_timing and self.checklist and self.page.timer_on)
         self.notes_icon.setVisible(bool(it.notes.strip()))
         show_link = bool(it.link) and bool(self.app.settings.get("show_links", True))
         self.link_btn.setVisible(show_link)
@@ -627,13 +632,22 @@ class ItemRow(QFrame):
             delete.clicked.connect(self._delete)
             row.addWidget(delete)
             v.addLayout(row)
+            if self.page.timer_on:
+                every = self.app.keep_timers_running()
+                self.keep_box = QCheckBox("Keep timing when the PC locks or sleeps")
+                self.keep_box.setChecked(it.keep_timing or every)
+                self.keep_box.setEnabled(not every)
+                self.keep_box.setToolTip("On for every step in Settings > Timer" if every else
+                                         "For steps that carry on without you, like a long render or export")
+                self.keep_box.toggled.connect(lambda on: self._quiet_update(keep_timing=on))
+                v.addWidget(self.keep_box)
             return panel
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.start_edit = OptionalDateEdit()
+        self.start_edit = DateField()
         self.start_edit.set_iso(it.due)
-        self.end_edit = OptionalDateEdit(empty_text="No end")
+        self.end_edit = DateField("No end", after=self.start_edit.iso)
         self.end_edit.set_iso(it.end)
         for title, w in (("Start / due", self.start_edit), ("End (for a range)", self.end_edit)):
             box = QVBoxLayout()
@@ -798,6 +812,7 @@ class ItemRow(QFrame):
         due, end = self.start_edit.iso(), self.end_edit.iso()
         if not due or (end and end <= due):
             end = ""
+            self.end_edit.set_iso("")          # the box shows what was saved
         self._quiet_update(due=due, end=end)
 
     def _toggle_reminder(self) -> None:
@@ -1207,6 +1222,12 @@ class ListPage(QWidget):
                 act = cm.addAction(name, lambda c=name: app.set_items(ids, "change category", category=c))
                 act.setCheckable(True)
                 act.setChecked(current == {name})
+        if self.timer_on and not app.keep_timers_running():
+            kept = all(i.keep_timing for i in items)
+            act = menu.addAction("Keep timing when the PC locks or sleeps",
+                                 lambda: app.set_items(ids, "change keep timing", keep_timing=not kept))
+            act.setCheckable(True)
+            act.setChecked(kept)
         menu.addSeparator()
         others = [t for t in app.store.tabs() if t.id != self.tab_id]
         if others:

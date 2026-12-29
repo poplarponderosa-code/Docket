@@ -94,10 +94,12 @@ DEFAULTS = {
     "tour_done": False, "tour_seen_mode": "", "tips_on": True, "tips_seen": [],
     # 1.5.0
     "whats_new_seen": "",
+    # 1.6.0
+    "tabs_dropdown": False, "timer_keep_running": False,
 }
 
 
-WHATS_NEW_VERSION = "1.5.0"          # the version whose news the "What's new" invitation shows
+WHATS_NEW_VERSION = "1.6.0"          # the version whose news the "What's new" invitation shows
 
 
 def _alive(obj) -> bool:
@@ -336,6 +338,11 @@ class DocketApp(QObject):
             self.main.rebuild_tabs()
             for w in [self.main, *self.popouts.values()]:
                 w.apply_tint()
+        elif key == "tabs_dropdown":
+            self.main.apply_list_picker()
+        elif key == "timer_keep_running":
+            for page in self.pages():
+                page.refresh()               # an open step's own option follows it
         elif key == "reminders":
             pass
         elif key == "mode":
@@ -524,8 +531,7 @@ class DocketApp(QObject):
                 self.start_tour(steps)
 
         self.tour_invite = Invite(self, f"What's new in {WHATS_NEW_VERSION}",
-                                  "Undo, a right-click menu for items, moving items between lists and more. "
-                                  "Take a quick look?", "Show me", "Not now", answered)
+                                  tour.WHATS_NEW_SUMMARY.get(WHATS_NEW_VERSION, "") + " Take a quick look?", "Show me", "Not now", answered)
         self.tour_invite.show()
 
     def _invite_mode_tour(self, mode: str, steps) -> None:
@@ -946,7 +952,8 @@ class DocketApp(QObject):
                                    notes=it.get("notes", ""), reminder=it["reminder"],
                                    remind_time=it["remind_time"], done=it["done"], link=it.get("link", ""),
                                    category=category if tab.is_checklist else "",
-                                   time_limit=it.get("time_limit", 0), top=top)
+                                   time_limit=it.get("time_limit", 0), top=top,
+                                   keep_timing=it.get("keep_timing", False))
 
     def new_items_on_top(self, flip: bool = False) -> bool:
         """New items go to the bottom unless Settings says top; Ctrl+Enter adds to the other end once."""
@@ -1140,10 +1147,10 @@ class DocketApp(QObject):
         last = self._last_clock
         self._last_clock = now
         if gap > 90:                                   # the PC was asleep
-            paused = self.timer.pause_all(at=last)
+            paused = self.timer.pause_all(at=last, keep_all=self.keep_timers_running())
             if paused:
                 self.offer_resume([t.id for t in paused], "while your PC was asleep")
-            return
+                return
         running = self.timer.running_tab()
         if running is None:
             return
@@ -1203,8 +1210,12 @@ class DocketApp(QObject):
             elif msg.wParam in (system.PBT_APMRESUMEAUTOMATIC, system.PBT_APMRESUMESUSPEND):
                 QTimer.singleShot(1500, self._resume_after_lock)
 
+    def keep_timers_running(self) -> bool:
+        """Settings > Timer: no timer pauses when the PC locks or sleeps."""
+        return bool(self.settings.get("timer_keep_running"))
+
     def _pause_for_lock(self) -> None:
-        paused = self.timer.pause_all()
+        paused = self.timer.pause_all(keep_all=self.keep_timers_running())
         self._lock_paused += [t.id for t in paused]
         if paused:
             self.refresh_times()

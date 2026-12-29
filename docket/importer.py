@@ -24,7 +24,7 @@ TRUE_WORDS = {"x", "yes", "y", "true", "1", "done", "✓", "complete", "complete
 def _new_item(name: str = "", priority: int = 1) -> dict:
     return {"name": name, "due": "", "end": "", "priority": priority, "notes": "",
             "reminder": False, "remind_time": "", "done": False, "time_limit": 0, "category": "",
-            "link": ""}
+            "link": "", "keep_timing": False}
 
 
 def _priority(word: str) -> int | None:
@@ -79,6 +79,8 @@ def parse_line(line: str, today: dt.date, checklist: bool = False, default_prior
                 item["time_limit"] = parse_duration(field[5:].lstrip(":").strip()) or 0
             elif low.startswith("category"):
                 item["category"] = field[8:].lstrip(":").strip()
+            elif low == "keep timing":
+                item["keep_timing"] = True
             elif low.startswith("link"):
                 item["link"] = field[4:].lstrip(":").strip()
             elif low.startswith("priority:"):
@@ -267,6 +269,8 @@ def export_list(tab: Tab, items: list[Item], comments: bool = True, include_clie
             parts.append(f"limit {fmt_limit(it.time_limit)}")
         if it.category:
             parts.append(f"category {it.category.replace('|', '/')}")
+        if it.keep_timing:
+            parts.append("keep timing")
         if it.link:
             parts.append(f"link {it.link.replace(' | ', ' / ')}")
         lines.append(" | ".join(parts) if len(parts) > 1 else parts[0])
@@ -289,6 +293,8 @@ def template_text(tab: Tab, items: list[Item]) -> str:
             parts.append(f"limit {fmt_limit(it.time_limit)}")
         if it.category:
             parts.append(f"category {it.category.replace('|', '/')}")
+        if it.keep_timing:
+            parts.append("keep timing")
         if it.link:
             parts.append(f"link {it.link.replace(' | ', ' / ')}")
         lines.append(" | ".join(parts))
@@ -340,6 +346,7 @@ TEMPLATE_TXT = """\
 # For a checklist with its timer on, add "timer" and/or a total time: [checklist, teal, timer, limit 3h]
 # Lines starting with "> " right under the name line are the list's description.
 # A step's time limit goes after a " | ": Paint terrain | limit 45m
+# A step that keeps timing while the PC is locked or asleep: Render the preview | keep timing
 # A link (web address, folder or file) for an item: Map files | link C:\\Maps\\River Valley
 #   (in the simple style a web address is picked up on its own: check https://example.com fri)
 # Checklist categories: a line "@categories: Terrain; Roads; Assets" under the name line,

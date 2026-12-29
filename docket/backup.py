@@ -117,6 +117,8 @@ def render(store: Store, now: dt.datetime | None = None) -> str:
                 fields.append(f"limit: {fmt_limit(it.time_limit)}")
             if it.category:
                 fields.append(f"category: {it.category.replace('|', '/')}")
+            if it.keep_timing:
+                fields.append("keep timing")
             if it.link:
                 fields.append(f"link: {it.link.replace(' | ', ' / ')}")
             lines.append(" | ".join(fields))
@@ -164,6 +166,8 @@ def parse(text: str) -> list[dict]:
                     item["time_limit"] = parse_duration(p[6:]) or 0
                 elif low.startswith("category:"):
                     item["category"] = p[9:].strip()
+                elif low == "keep timing":
+                    item["keep_timing"] = True
                 elif low.startswith("link:"):
                     item["link"] = p[5:].strip()
                 elif low == "remind" or low.startswith("remind "):

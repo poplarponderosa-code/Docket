@@ -184,7 +184,7 @@ class Tour:
         main = self.app.main
         page = main.current_page() if hasattr(main, "current_page") else None
         widget = {
-            "tabs": getattr(main, "tabs", None),
+            "tabs": getattr(main, "list_picker" if self.app.settings.get("tabs_dropdown") else "tabs", None),
             "add_tab": getattr(main, "add_tab_btn", None),
             "collapse": getattr(main, "collapse_btn", None),
             "settings": getattr(main, "settings_btn", None),

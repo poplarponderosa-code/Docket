@@ -23,7 +23,8 @@ class Step:
 STEPS = [
     Step("tabs", "basic", "tabs", "Your lists",
          "Each list is a tab. Right-click a tab to rename it, change its colour or open it in its own "
-         "window. Drag an item onto a tab to move it to that list."),
+         "window. Drag an item onto a tab to move it to that list. Lots of lists? Settings > Appearance "
+         "can show them in a drop-down instead."),
     Step("new_list", "basic", "add_tab", "New lists",
          "+ makes a new list. The arrow next to it has more choices, like importing a list from a file."),
     Step("add", "basic", "input", "Adding items",
@@ -50,7 +51,8 @@ STEPS = [
          "next to +, then New from template."),
     Step("timer", "timer", "tabs", "Checklist timer",
          "Right-click a checklist's tab and choose Use a timer. Time runs on the top unticked step and "
-         "ticking it starts the next. Click a step's time to give it a limit."),
+         "ticking it starts the next. Click a step's time to give it a limit. It pauses when your PC locks "
+         "or sleeps, unless you open a step and tick Keep timing (or turn it on for all in Settings > Timer)."),
     Step("categories", "categories", "tabs", "Categories and clients",
          "A checklist's right-click menu also has Categories… and a Client label. The client label is "
          "mainly for Ledger, so it knows who to bill. Keep it short, like “Acme”."),
@@ -70,7 +72,13 @@ DONE = Step("done", "basic", "", "That's the tour",
             "Settings > General.")
 
 # "What's new" for people who already took the tour: the steps added or changed in a version.
-WHATS_NEW = {"1.5.0": ["items", "tabs", "select", "pill"]}
+WHATS_NEW = {"1.5.0": ["items", "tabs", "select", "pill"],
+             "1.6.0": ["tabs", "timer"]}
+WHATS_NEW_SUMMARY = {
+    "1.5.0": "Undo, a right-click menu for items, moving items between lists and more.",
+    "1.6.0": "Lists in a drop-down, date boxes that open every time you click them, and (in Pro) timers "
+             "that keep running while your PC is locked or asleep.",
+}
 
 # One-time tips, shown the first time a feature is used (if tips are on).
 TIPS = {
@@ -124,8 +132,7 @@ def whats_new_steps(version: str, mode: str, keys: dict | None = None) -> list[S
     if not body:
         return []
     intro = Step("intro", "basic", "", f"What's new in {version}",
-                 "A quick look at what's new: undo, a right-click menu for items, moving items between "
-                 "lists and more. Press Esc to stop any time.")
+                 WHATS_NEW_SUMMARY.get(version, "A quick look at what's new.") + " Press Esc to stop any time.")
     return [_fmt(s, keys or {}) for s in [intro, *body]]
 
 

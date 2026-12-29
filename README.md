@@ -4,6 +4,18 @@ A small, quiet to-do window for Windows 11: lists as tabs, each either a priorit
 (due date, item, priority, notes) or a checklist (steps in order), soft colour themes,
 reminders, and plain-text backups you can keep in OneDrive or Google Drive.
 
+## New in 1.6.0
+
+* **Lists in a drop-down:** Settings > Appearance > **Show lists in a drop-down instead of tabs**. The top
+  bar shows the open list's name; click it to switch, right-click it for everything a tab's menu has, plus
+  Move up and Move down. Drop an item on it to choose which list it goes to.
+* **Pro: keep the timer running when the PC locks or sleeps** (Settings > Timer), for every checklist.
+* **Pro: Keep timing** on a single step (open the step, or right-click it), for things that carry on
+  without you, like a long render. A small stopwatch marks those steps. Every other step still pauses.
+  It's saved with templates, exports and backups.
+* **Date boxes:** clicking anywhere on one opens the calendar, every time, with a box to type a date
+  (`fri`, `dec 5`, `12/5`). An empty box no longer turns into today when you click it.
+
 ## New in 1.5.0
 
 * **Undo and redo:** Ctrl+Z and Ctrl+Y in any Docket window, for adding, editing, ticking, moving,
@@ -294,7 +306,8 @@ For processes you repeat, like making a map. A checklist has steps instead of da
   zero you hear a soft sound and the pill or title bar gently flashes for a few seconds (click to
   stop it). It keeps counting as overtime (`+2:15`).
 * Lock the PC or put it to sleep and the timer pauses; when you're back, Docket asks whether to
-  resume. If Docket was closed with a timer running, it asks the same when it starts.
+  resume. To carry on instead, tick **Keep timing when the PC locks or sleeps** on a step, or turn it on
+  for every step in Settings > Timer. If Docket was closed with a timer running, it asks the same when it starts.
 * Only one checklist's timer runs at a time.
 * **Time logs** are a text file (and a CSV copy for Excel or Google Sheets) with the checklist's name,
   description, start and finish, and each step's start, end, duration and limit. They go to
@@ -329,12 +342,12 @@ page without changing dropdowns, dates, times or numbers you scroll over.
 
 * **General:** mode (Basic, Advanced, Pro), run first-time setup again, the tour and tips, launch
   with Windows, start hidden, keep windows on top, show in Alt+Tab, reminders and their default time
-* **Appearance:** themes (Light, Dark, Sage, Lavender, Sand), whole-tab colour (Advanced), pills:
+* **Appearance:** themes (Light, Dark, Sage, Lavender, Sand), whole-tab colour (Advanced), lists in a drop-down, pills:
   on top, how many items new pills show, wrap long items in pills, snapping
 * **Lists:** what + New list makes, long item names (wrap or one line), link icons, show done items,
   column order and sorting for priority lists, whether new items go at the top or bottom
 * **AI:** instructions to copy into your AI so it writes lists for Docket, and the trigger phrase
-* **Timer** (Pro): sound, time logs folder, CSV copies, clear old time logs, include the client label
+* **Timer** (Pro): sound, keep running when the PC locks or sleeps, time logs folder, CSV copies, clear old time logs, include the client label
   in Copy list, Ledger
 * **Shortcuts** (Advanced): the shortcuts, where quick capture sends items (the Quick capture list, the last list used,
   or a list you choose), what happens over full-screen apps, and Stream Deck help

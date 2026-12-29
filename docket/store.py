@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS settings (
 
 # Columns added in 1.1 (descriptions and the checklist timer). Added to older databases on start.
 TAB_EXTRA = [('description', "TEXT NOT NULL DEFAULT ''"), ('timer_on', 'INTEGER NOT NULL DEFAULT 0'), ('time_limit', 'INTEGER NOT NULL DEFAULT 0'), ('timer_running', 'INTEGER NOT NULL DEFAULT 0'), ('timer_started', "TEXT NOT NULL DEFAULT ''"), ('timer_finished', "TEXT NOT NULL DEFAULT ''"), ('current_item', 'INTEGER NOT NULL DEFAULT 0'), ('heartbeat', "TEXT NOT NULL DEFAULT ''"), ('alerted', 'INTEGER NOT NULL DEFAULT 0'), ('categories', "TEXT NOT NULL DEFAULT ''"), ('show_category', 'INTEGER NOT NULL DEFAULT 0'), ('client', "TEXT NOT NULL DEFAULT ''"), ('template', "TEXT NOT NULL DEFAULT ''")]
-ITEM_EXTRA = [('elapsed', 'REAL NOT NULL DEFAULT 0'), ('run_from', "TEXT NOT NULL DEFAULT ''"), ('started', "TEXT NOT NULL DEFAULT ''"), ('finished', "TEXT NOT NULL DEFAULT ''"), ('time_limit', 'INTEGER NOT NULL DEFAULT 0'), ('alerted', 'INTEGER NOT NULL DEFAULT 0'), ('category', "TEXT NOT NULL DEFAULT ''"), ('link', "TEXT NOT NULL DEFAULT ''")]
+ITEM_EXTRA = [('elapsed', 'REAL NOT NULL DEFAULT 0'), ('run_from', "TEXT NOT NULL DEFAULT ''"), ('started', "TEXT NOT NULL DEFAULT ''"), ('finished', "TEXT NOT NULL DEFAULT ''"), ('time_limit', 'INTEGER NOT NULL DEFAULT 0'), ('alerted', 'INTEGER NOT NULL DEFAULT 0'), ('category', "TEXT NOT NULL DEFAULT ''"), ('link', "TEXT NOT NULL DEFAULT ''"), ('keep_timing', 'INTEGER NOT NULL DEFAULT 0')]
 TAB_FIELDS = {"name", "kind", "color", "description", "timer_on", "time_limit", "timer_running",
               "timer_started", "timer_finished", "current_item", "heartbeat", "alerted", "categories",
               "show_category", "client", "template"}
@@ -54,12 +54,14 @@ TAB_FIELDS = {"name", "kind", "color", "description", "timer_on", "time_limit", 
 UNDO_TAB_COLS = ["name", "position", "kind", "color", "description", "timer_on", "time_limit", "categories",
                  "show_category", "client", "template"]
 UNDO_ITEM_COLS = ["tab_id", "name", "due", "end_date", "priority", "notes", "reminder", "reminded",
-                  "remind_time", "done", "created", "position", "time_limit", "category", "link"]
+                  "remind_time", "done", "created", "position", "time_limit", "category", "link",
+                  "keep_timing"]
 _REMINDED = UNDO_ITEM_COLS.index("reminded") + 1          # +1: the id comes first in each row
 UNDO_LIMIT = 50
 
 ITEM_FIELDS = {"name", "due", "end", "priority", "notes", "reminder", "reminded", "remind_time", "done", "tab_id",
-               "elapsed", "run_from", "started", "finished", "time_limit", "alerted", "category", "link"}
+               "elapsed", "run_from", "started", "finished", "time_limit", "alerted", "category", "link",
+               "keep_timing"}
 
 
 def _short(name: str) -> str:
@@ -163,6 +165,7 @@ class Item:
     alerted: bool = False    # time-up alert already shown
     category: str = ""       # one of its checklist's categories, or ""
     link: str = ""           # a web address, folder or file to open
+    keep_timing: bool = False  # its timer carries on while the PC is locked or asleep
 
 
 class Store:
@@ -464,7 +467,8 @@ class Store:
         return Item(r["id"], r["tab_id"], r["name"], r["due"], r["end_date"], r["priority"],
                     r["notes"], bool(r["reminder"]), bool(r["reminded"]), bool(r["done"]), r["created"],
                     r["remind_time"], r["position"], r["elapsed"], r["run_from"], r["started"],
-                    r["finished"], r["time_limit"], bool(r["alerted"]), r["category"], r["link"])
+                    r["finished"], r["time_limit"], bool(r["alerted"]), r["category"], r["link"],
+                    bool(r["keep_timing"]))
 
     def items(self, tab_id: int) -> list[Item]:
         rows = self.db.execute("SELECT * FROM items WHERE tab_id = ? ORDER BY position, id", (tab_id,))
@@ -480,10 +484,11 @@ class Store:
     def add_item(self, tab_id: int, name: str, due: str = "", end: str = "", priority: int = 1,
                  notes: str = "", reminder: bool = False, done: bool = False,
                  remind_time: str = "", link: str = "", category: str = "", time_limit: int = 0,
-                 top: bool = False) -> Item:
+                 top: bool = False, keep_timing: bool = False) -> Item:
         item_id = self._insert_item(tab_id, dict(name=name, due=due, end=end, priority=priority, notes=notes,
                                                  reminder=reminder, done=done, remind_time=remind_time,
-                                                 link=link, category=category, time_limit=time_limit), top=top)
+                                                 link=link, category=category, time_limit=time_limit,
+                                                 keep_timing=keep_timing), top=top)
         self._emit(tab_id)
         return self.item(item_id)
 
@@ -496,11 +501,12 @@ class Store:
         pos = self.db.execute(sql, (tab_id,)).fetchone()[0]
         cur = self.db.execute(
             "INSERT INTO items (tab_id, name, due, end_date, priority, notes, reminder, remind_time, done, created,"
-            " position, time_limit, category, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " position, time_limit, category, link, keep_timing)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (tab_id, it.get("name", ""), due, end, int(it.get("priority", 1)), it.get("notes", "") or "",
              int(bool(it.get("reminder"))), it.get("remind_time", "") or "", int(bool(it.get("done"))),
              dt.datetime.now().isoformat(timespec="seconds"), pos, int(it.get("time_limit", 0) or 0),
-             it.get("category", "") or "", it.get("link", "") or ""))
+             it.get("category", "") or "", it.get("link", "") or "", int(bool(it.get("keep_timing")))))
         return cur.lastrowid
 
     def move_item(self, item_id: int, before_id: int | None) -> None:
@@ -553,7 +559,7 @@ class Store:
             made.append(self._insert_item(tab_id, dict(
                 name=it.name, due=it.due, end=it.end, priority=it.priority, notes=it.notes, reminder=it.reminder,
                 remind_time=it.remind_time, done=it.done, link=it.link, category=it.category,
-                time_limit=it.time_limit)))
+                time_limit=it.time_limit, keep_timing=it.keep_timing)))
         if made:
             self.place_items(made, tab_id, before_id, top)
         return made
