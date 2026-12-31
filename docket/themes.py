@@ -91,6 +91,7 @@ QToolTip {{ background: {p['text']}; color: {p['win']}; border: 0; padding: 4px 
 #TitleExtra[status="today"] {{ color: {p['accent']}; font-weight: 600; }}
 #TitleExtra[status="overdue"] {{ color: {p['warn']}; font-weight: 600; }}
 #PillList {{ background: {p['win']}; }}
+#PillListName {{ color: {p['muted']}; font-size: 12px; }}
 #Hint {{ font-size: 11px; }}
 #AttentionHint {{ color: {p['accent']}; font-size: 11px; font-weight: 600; }}
 #Body, #ListContainer, #Popup, #Settings, #SettingsBody {{ background: {p['surface']}; }}
@@ -177,10 +178,10 @@ QTabWidget#SettingsTabs QTabBar::tab:hover {{ color: {p['text']}; }}
 #CompanionChip {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
 #Capture {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
 #Capture QLineEdit {{ font-size: 15px; padding: 6px 8px; }}
-QToolButton#CaptureList {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 5px 8px;
+QToolButton#CaptureList {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 5px 24px 5px 8px;
     background: {p['win']}; color: {p['text']}; }}
 QToolButton#CaptureList:hover {{ background: {p['hover']}; }}
-QToolButton#ListPicker {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 4px 8px;
+QToolButton#ListPicker {{ border: 1px solid {p['border']}; border-radius: 8px; padding: 4px 24px 4px 8px;
     background: {p['surface']}; color: {p['text']}; font-weight: 600; text-align: left; }}
 QToolButton#ListPicker:hover, QToolButton#ListPicker[drop="true"] {{ border-color: {p['accent']}; }}
 QToolButton#ListPicker::menu-indicator {{ image: none; width: 0px; }}

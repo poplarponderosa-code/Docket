@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
-                               QToolButton, QVBoxLayout)
+                               QVBoxLayout)
 
 from .. import capture, dates, importer, links, system
 from ..parser import parse_quick_add, take_link
 from .icons import dot_icon, icon_button, make_icon
-from .common import GrowEdit, round_corners
+from .common import ChevronButton, GrowEdit, round_corners
 
 if TYPE_CHECKING:
     from ..app import DocketApp
@@ -105,7 +105,7 @@ class CaptureWindow(QFrame):
         v.setSpacing(4)
         row = QHBoxLayout()
         row.setSpacing(6)
-        self.list_btn = QToolButton()
+        self.list_btn = ChevronButton()
         self.list_btn.setObjectName("CaptureList")
         self.list_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.list_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -203,7 +203,8 @@ class CaptureWindow(QFrame):
         from .. import themes
         color = themes.list_color(tab.color) if tab else themes.current["accent"]
         self.list_btn.setIcon(dot_icon(color, 9))
-        self.list_btn.setText(self._target_name(tab_id) + " ▾")
+        self.list_btn.setText(self._target_name(tab_id))
+        self.list_btn.refresh_chevron()
 
     # ---- showing -------------------------------------------------------------------------
     def open(self) -> None:

@@ -7,11 +7,11 @@ import sys
 from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QMouseEvent, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from .. import dates
+from .. import dates, themes
 from ..parser import parse_day
-from .icons import apply_icon
+from .icons import apply_icon, make_icon
 
 
 def repolish(w: QWidget) -> None:
@@ -412,6 +412,27 @@ class ActionToast(QFrame):
         self.hide()
         if cb is not None:
             cb()
+
+
+class ChevronButton(QToolButton):
+    """A button that opens a list: a proper chevron icon at its right end. Its style has to leave
+    CHEVRON_ROOM of padding on the right. (Rule: icons in the interface, never text arrows.)"""
+
+    CHEVRON_ROOM = 24
+
+    def __init__(self):
+        super().__init__()
+        self._chevron = QLabel(self)
+        self._chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._chevron.setFixedSize(14, 14)
+        self.refresh_chevron()
+
+    def refresh_chevron(self) -> None:
+        self._chevron.setPixmap(make_icon("chevron_down", themes.current["muted"], 14).pixmap(14, 14))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._chevron.move(self.width() - 14 - 7, (self.height() - 14) // 2)
 
 
 class EscFilter(QObject):

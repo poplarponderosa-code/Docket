@@ -51,6 +51,17 @@ def touching_group(start: int, rects: list[tuple[int, int, int, int]], tol: int 
     return sorted(seen)
 
 
+def dragged_height(start_h: int, start_y: int, end_y: int, grab_from_bottom: int, tol: int = 12) -> int | None:
+    """The pill height a drag asked for, from where the mouse went (Windows may not have let the window
+    itself follow). grab_from_bottom = how far above the bottom edge the mouse was when the drag began.
+    None when a side edge was dragged, which only changes the width."""
+    if abs(grab_from_bottom) <= tol:
+        return start_h + (end_y - start_y)
+    if abs(start_h - grab_from_bottom) <= tol:              # the top edge
+        return start_h - (end_y - start_y)
+    return None
+
+
 def nearest_pill_count(dragged: int, base: int, line_heights: list[int], gap: int = 6) -> int:
     """How many items (1-3) a wrapping pill should show after its bottom edge was dragged to `dragged` px:
     the count whose fitted height is closest. base = the pill with only its top item; line_heights = the

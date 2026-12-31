@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QFileDialog,
@@ -96,6 +96,8 @@ DEFAULTS = {
     "whats_new_seen": "",
     # 1.6.0
     "tabs_dropdown": False, "timer_keep_running": False,
+    # 1.6.1
+    "pill_list_name": False, "pill_counts_checked": False,
 }
 
 
@@ -177,6 +179,14 @@ class DocketApp(QObject):
         for tab in self.store.tabs():                    # lists from before colours existed
             if not tab.color:
                 self.store.set_tab_color(tab.id, self.next_color())
+        if not self.settings["pill_counts_checked"]:
+            # Before 1.6.1 pills could end up remembering 3 items by mistake: start again, once, from the
+            # number in Settings. Their widths and places are kept.
+            sizes = {k: [v[0], 0] + list(v[2:4]) for k, v in self.settings["pill_sizes"].items() if v}
+            self.settings["pill_sizes"] = sizes
+            self.store.set_setting("pill_sizes", sizes)
+            self.settings["pill_counts_checked"] = True
+            self.store.set_setting("pill_counts_checked", True)
         self.popouts: dict[int, PopoutWindow] = {}
         self.settings_dialog: SettingsDialog | None = None
         self.active_tour = None
@@ -327,9 +337,7 @@ class DocketApp(QObject):
             for w in self.all_windows():
                 if w.collapsed:
                     w._pill_count = 0
-                    w._resize_myself(QSize(w.width(), w.pill_height(int(value))))
                     w.fit_pill_height()
-                    w.update_pill()
         elif key.startswith("hotkey_"):
             self.register_hotkeys()
         elif key in ("timelog_dir", "backup_dir", "templates_dir"):
@@ -364,7 +372,7 @@ class DocketApp(QObject):
                 page.refresh()
             for w in self.all_windows():
                 w.update_pill()
-        elif key == "pill_wrap":
+        elif key in ("pill_wrap", "pill_list_name"):
             for w in self.all_windows():
                 if w.collapsed:
                     w.fit_pill_height()

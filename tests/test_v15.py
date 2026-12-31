@@ -82,3 +82,13 @@ def test_whats_new():
     assert not tour.should_offer_whats_new({**seen, "whats_new_seen": "1.5.0"}, "1.5.0")
     assert not tour.should_offer_whats_new({**seen, "tour_done": False}, "1.5.0")
     assert tour.whats_new_steps("9.9.9", "pro") == []
+
+
+def test_dragged_height_comes_from_the_mouse():
+    from docket.geometry import dragged_height
+    assert dragged_height(100, 500, 442, 2) == 42           # bottom edge, dragged up 58 px
+    assert dragged_height(42, 500, 558, 0) == 100
+    assert dragged_height(100, 400, 458, 98) == 42          # top edge, dragged down
+    assert dragged_height(100, 450, 450, 50) is None        # a side edge: only the width changes
+    assert nearest_pill_count(42, 42, [26, 26]) == 1
+    assert nearest_pill_count(74, 42, [26, 26]) == 2

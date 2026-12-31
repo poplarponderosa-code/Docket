@@ -4,6 +4,17 @@ A small, quiet to-do window for Windows 11: lists as tabs, each either a priorit
 (due date, item, priority, notes) or a checklist (steps in order), soft colour themes,
 reminders, and plain-text backups you can keep in OneDrive or Google Drive.
 
+## New in 1.6.1
+
+* Fixed: pills went back to 3 items by themselves and couldn't be shrunk to 1 or 2 (with "Wrap long items
+  in pills" on). A pill now shows the number you chose until you change it: drag its bottom edge, or
+  right-click it > **Show 1 / 2 / 3 items**. The first time 1.6.1 opens, every pill starts from the
+  number in Settings > Appearance, because the remembered numbers could be wrong.
+* **Show the list's name on pills**, after the item: Settings > Appearance > Pills, or right-click a pill.
+* Drop-down arrows are proper icons that follow the theme.
+* The build scripts find Python by themselves, even when Windows answers `python` with its Microsoft
+  Store shortcut.
+
 ## New in 1.6.0
 
 * **Lists in a drop-down:** Settings > Appearance > **Show lists in a drop-down instead of tabs**. The top
@@ -119,7 +130,7 @@ reminders, and plain-text backups you can keep in OneDrive or Google Drive.
 
 ## Get it running
 
-You need Python 3.10 or newer from python.org. Tick "Add python.exe to PATH" when you install it.
+You need Python 3.10 or newer from python.org. The `.bat` files find it by themselves.
 
 **Try it from the source files:** double-click `run_from_source.bat`.
 The first run installs PySide6 (about 60 MB), then Docket opens.

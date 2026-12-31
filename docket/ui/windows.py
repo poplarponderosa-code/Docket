@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QLi
                                QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import dates, diagnostics, links, themes
-from ..geometry import nearest_pill_count, snap, touching_group
+from ..geometry import dragged_height, nearest_pill_count, snap, touching_group
 from ..store import Item
-from .common import (SIDE_EDGES, WM_NCLBUTTONDBLCLK, ClickableWidget, ElideLabel, TitleBar, edge_hit_test,
+from .common import (SIDE_EDGES, WM_NCLBUTTONDBLCLK, ChevronButton, ClickableWidget, ElideLabel, TitleBar, edge_hit_test,
                      round_corners, set_prop, win_message)
 from .common import ClickLabel  # noqa: F401  (kept for subclasses)
 from .icons import apply_icon, app_icon, dot_icon, icon_button, set_icon_name, tinted_checkbox_qss
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 FRAMELESS = Qt.WindowType.FramelessWindowHint
 PILL_LINE_H = 26
+PILL_TITLE_H = 40
 WM_EXITSIZEMOVE = 0x0232
 WM_ENTERSIZEMOVE = 0x0231
 SNAP_PX = 10
@@ -190,7 +191,7 @@ class ColorTabBar(QTabBar):
             p.drawControl(QStyle.ControlElement.CE_TabBarTabLabel, opt)
 
 
-class ListPicker(QToolButton):
+class ListPicker(ChevronButton):
     """The drop-down that stands in for the tabs (Settings > Appearance): shows the open list's name;
     click it for every list. Items dropped on it ask which list they should go to."""
 
@@ -215,11 +216,12 @@ class ListPicker(QToolButton):
         self._name = name
         self.setIcon(icon)
         self.setToolTip(tip)
+        self.refresh_chevron()                # follows the theme
         self._fit()
         self.updateGeometry()
 
     def _extra(self) -> int:
-        return 10 + 6 + 2 * 9 + self.fontMetrics().horizontalAdvance("  ▾") + 8     # dot, gaps, padding, arrow
+        return 10 + 6 + 9 + self.CHEVRON_ROOM + 8            # dot, gap, left padding, chevron, a little air
 
     def sizeHint(self) -> QSize:
         w = self.fontMetrics().horizontalAdvance(self._name) + self._extra()
@@ -235,7 +237,7 @@ class ListPicker(QToolButton):
     def _fit(self) -> None:
         room = max(20, self.width() - self._extra())
         shown = self.fontMetrics().elidedText(self._name, Qt.TextElideMode.ElideRight, room)
-        self.setText(shown.replace("&", "&&") + "  ▾")
+        self.setText(shown.replace("&", "&&"))
 
     def dragEnterEvent(self, e) -> None:
         from .listpage import ROW_MIME
@@ -284,7 +286,14 @@ class DocketWindow(QWidget):
         super().__init__(owner, flags | FRAMELESS)
         self._owner = hidden_owner               # kept for switching later (set only after Qt's __init__)
         self._drag_group: list | None = None
-        self._pill_count = 0                     # items a wrapping pill shows (0 = from the settings)
+        # How many items the pill shows (0 = the number in Settings). Only the user changes it: by dragging
+        # its top or bottom edge, or from its right-click menu. The height always follows from it, never
+        # the other way round (before 1.6.1 it was guessed from the height, which drifted to 3).
+        self._pill_count = 0
+        self._size_start = 0
+        self._grab: tuple[int, int] = (0, 0)     # the mouse's y, and its distance from the bottom edge
+        self._fit_queued = False
+        self._fitted = 0                         # the height the pill was last fitted to
         self.app = app
         self.pill_key = pill_key
         self.min_size = min_size
@@ -353,6 +362,13 @@ class DocketWindow(QWidget):
         self.pill_link.clicked.connect(self._pill_link_clicked)
         self.pill_link.hide()
         self.title._lay.insertWidget(self.title._lay.indexOf(self.title.name) + 1, self.pill_link)
+        # The list's name after the item (Settings > Appearance > Pills).
+        self.pill_list_name = ElideLabel()
+        self.pill_list_name.setObjectName("PillListName")
+        self.pill_list_name.hide()
+        lay = self.title._lay
+        lay.insertWidget(lay.indexOf(self.pill_link) + 1, self.pill_list_name, 1)
+        lay.setStretchFactor(self.title.name, 1000)      # the item gets the room; the list's name the rest
         # Click the time on a pill to give the step a time limit.
         self.title.extra.installEventFilter(self)
         self.title.drag_released.connect(lambda _pos: self._end_group())
@@ -410,75 +426,75 @@ class DocketWindow(QWidget):
     # ---- snapping and pill heights ---------------------------------------------------
     def pill_height(self, lines: int) -> int:
         lines = max(1, min(3, lines))
-        return self.title.height() + 2 + (lines - 1) * PILL_LINE_H + (6 if lines > 1 else 0)
+        return PILL_TITLE_H + 2 + (lines - 1) * PILL_LINE_H + (6 if lines > 1 else 0)
 
     def pill_wraps(self) -> bool:
         return bool(self.app.settings.get("pill_wrap", False))
 
     def pill_count(self) -> int:
-        """How many items the pill shows: from its height, or (when wrapping) remembered."""
-        if self.pill_wraps():
-            return self._pill_count or int(self.app.settings.get("pill_lines", 1))
-        one = self.pill_height(1)
-        return max(1, min(3, round((self.height() - one) / PILL_LINE_H) + 1))
+        """How many items the pill shows, 1 to 3."""
+        return max(1, min(3, self._pill_count or int(self.app.settings.get("pill_lines", 1))))
+
+    def _wanted_height(self) -> int:
+        if not self.pill_wraps():
+            return self.pill_height(self.pill_count())
+        lines = sum(w.height() for w in self._pill_lines)
+        return self.title.height() + 2 + lines + (6 if self._pill_lines else 0)
 
     def fit_pill_height(self) -> None:
-        """Wrapping pills: grow or shrink to fit their items exactly."""
-        if not self.collapsed:
+        """Make the pill exactly as tall as the items it shows."""
+        self._fit_queued = False
+        if not self.collapsed or self._sizing:
             return
-        if not self.pill_wraps():
-            self.title.setFixedHeight(40)
-            self.setMaximumHeight(self.pill_height(3))
-            self.snap_height()
-            return
+        self.setMaximumHeight(QT_MAX if self.pill_wraps() else self.pill_height(3))
         self.update_pill()
-        lines = sum(w.height() for w in self._pill_lines)
-        want = self.title.height() + 2 + lines + (6 if self._pill_lines else 0)
-        self.setMaximumHeight(QT_MAX)
+        want = self._fitted = self._wanted_height()
         if self.height() != want:
             self._resize_myself(QSize(self.width(), want))
 
-    def snap_height(self) -> None:
-        """A pill is always exactly 1, 2 or 3 items tall."""
+    def _queue_fit(self) -> None:
+        if not self._fit_queued:
+            self._fit_queued = True
+            QTimer.singleShot(0, self.fit_pill_height)
+
+    def begin_sizing(self) -> None:
+        """Windows started moving or resizing the window (mouse held down)."""
+        self._sizing = True
+        self._size_start = self.height()
+        y = QCursor.pos().y()
+        self._grab = (y, self.geometry().bottom() - y)
+
+    def end_sizing(self) -> None:
+        """The mouse was let go: show however many items (1-3) fit closest to where the edge was put."""
+        if not self._sizing:
+            return
+        self._sizing = False
         if not self.collapsed:
             return
-        if self.pill_wraps():
-            # Dragging the bottom edge of a wrapping pill: show however many items (1-3) fit closest to
-            # where the edge was let go. (1.4.3 and earlier changed the count by at most one per drag
-            # and snapped back, so a 3-item pill couldn't get back to 1.)
-            dragged = self.height()
-            old_count = self.pill_count()
-            self._pill_count = 3
-            self.update_pill()                      # every line that could show, to measure them
-            heights = [w.height() for w in self._pill_lines]
-            base = self.title.height() + 2
-            count = nearest_pill_count(dragged, base, heights)
-            self._pill_count = count
-            if count != old_count:
-                diagnostics.note(f"pill resize (wrap): {getattr(self, '_size_start', '?')} -> {dragged} px, "
-                                 f"items {old_count} -> {count}, line heights {heights}")
-            QTimer.singleShot(0, self.fit_pill_height)
-            return
-        one = self.pill_height(1)
-        lines = max(1, min(3, round((self.height() - one) / PILL_LINE_H) + 1))
-        want = self.pill_height(lines)
-        if self.height() != want:
-            diagnostics.note(f"pill resize: {getattr(self, '_size_start', '?')} -> {self.height()} px, "
-                             f"snapped to {lines} item(s) ({want} px), minimum {self.minimumHeight()} px")
-            self._resize_myself(QSize(self.width(), want))
+        dragged = dragged_height(self._size_start, self._grab[0], QCursor.pos().y(), self._grab[1])
+        if dragged is not None and dragged != self._size_start:
+            old = self.pill_count()
+            if self.pill_wraps():
+                self._pill_count = 3
+                self.update_pill()                  # every line that could show, to measure them
+                heights = [w.height() for w in self._pill_lines]
+                base = self.title.height() + 2
+            else:
+                heights, base = [PILL_LINE_H] * 2, self.pill_height(1)
+            self._pill_count = nearest_pill_count(dragged, base, heights)
+            diagnostics.note(f"pill dragged: {self._size_start} -> {dragged} px (window {self.height()} px), "
+                             f"items {old} -> {self._pill_count}, line heights {heights}")
+        self.fit_pill_height()
+        self._pill_timer.start()
 
     def set_pill_count(self, n: int) -> None:
         """Right-click a pill > Show 1 / 2 / 3 items."""
         if not self.collapsed:
             return
-        n = max(1, min(3, n))
-        diagnostics.note(f"pill set to {n} item(s) from the menu")
-        if self.pill_wraps():
-            self._pill_count = n
-            self.fit_pill_height()
-        else:
-            self._resize_myself(QSize(self.width(), self.pill_height(n)))
-            self.update_pill()
+        self._pill_count = max(1, min(3, n))
+        self._sizing = False
+        diagnostics.note(f"pill set to {self._pill_count} item(s) from the menu")
+        self.fit_pill_height()
         self._pill_timer.start()
 
     def add_pill_menu(self, menu: QMenu) -> None:
@@ -491,6 +507,10 @@ class DocketWindow(QWidget):
             act = sizes.addAction(f"{n} item{'s' if n > 1 else ''}", lambda n=n: self.set_pill_count(n))
             act.setCheckable(True)
             act.setChecked(n == now)
+        on = bool(self.app.settings.get("pill_list_name"))
+        act = menu.addAction("Show the list's name", lambda: self.app.set_setting("pill_list_name", not on))
+        act.setCheckable(True)
+        act.setChecked(on)
         menu.addAction("Open the full window", self.toggle_collapse)
         menu.addSeparator()
 
@@ -576,12 +596,9 @@ class DocketWindow(QWidget):
     def nativeEvent(self, event_type, message):
         msg = win_message(event_type, message)
         if msg is not None and msg.message == WM_ENTERSIZEMOVE:
-            self._sizing = True
-            self._size_start = self.height()
+            self.begin_sizing()
         if msg is not None and msg.message == WM_EXITSIZEMOVE:
-            self._sizing = False
-            if self.collapsed:
-                QTimer.singleShot(0, self.snap_height)
+            self.end_sizing()
         if msg is not None and msg.message == WM_NCLBUTTONDBLCLK and self.collapsed:
             if msg.wParam in SIDE_EDGES:
                 QTimer.singleShot(0, self.toggle_pill_width)
@@ -708,16 +725,14 @@ class DocketWindow(QWidget):
             self.collapsed = True
             self._pill_wide = False
             self.setMinimumSize(220, self.pill_height(1))
-            self.setMaximumHeight(self.pill_height(3))
+            self._sizing = False
             saved = self.app.pill_rect(self.pill_key)
-            default_h = self.pill_height(int(self.app.settings.get("pill_lines", 1)))
-            self._resize_myself(QSize(saved[0], saved[1] or default_h) if saved else QSize(self.width(), default_h))
-            if saved and len(saved) >= 5:
-                self._pill_count = int(saved[4])
-            if self.pill_wraps():
-                QTimer.singleShot(0, self.fit_pill_height)
-            else:
-                self.snap_height()
+            if saved:
+                self._pill_count = saved[4] if len(saved) >= 5 else 0
+            self.setMaximumHeight(QT_MAX if self.pill_wraps() else self.pill_height(3))
+            self._resize_myself(QSize(saved[0] if saved else self.width(), self.pill_height(self.pill_count())))
+            self._fitted = 0
+            self._queue_fit()
             for b in self.pill_buttons + [self.pill_play]:
                 b.setVisible(self.underMouse() and self._button_allowed(b))
             self.title.strip.show()
@@ -725,8 +740,11 @@ class DocketWindow(QWidget):
             self.pill_list.hide()
             self.body.show()
             self.collapsed = False
-            self.title.setFixedHeight(40)
+            self._sizing = False
+            self.title.setFixedHeight(PILL_TITLE_H)
             self.title.name.set_wrap(False)
+            self.title.name.setMaximumWidth(QT_MAX)
+            self.pill_list_name.hide()
             self.pill_link.hide()
             self.setMaximumHeight(QT_MAX)
             self.setMinimumSize(self.min_size)
@@ -773,10 +791,12 @@ class DocketWindow(QWidget):
             self._pill_timer.start()
 
     def _save_pill_size(self) -> None:
-        if self.collapsed:
-            self.snap_height()
+        if self.collapsed and self._sizing:        # still being dragged: wait until it's let go
+            self._pill_timer.start()
+        elif self.collapsed:
+            self.fit_pill_height()
             width = self._pill_set_w if self._pill_wide and self._pill_set_w else self.width()
-            self.app.save_pill_rect(self.pill_key, width, self.height(), self.x(), self.y(), self.pill_count())
+            self.app.save_pill_rect(self.pill_key, width, self.height(), self.x(), self.y(), self._pill_count)
 
     def toggle_pill_width(self) -> None:
         """Double-click a pill's side edge: widen to fit the whole item, then back again."""
@@ -804,6 +824,8 @@ class DocketWindow(QWidget):
         buttons = sum(b.sizeHint().width() + 2 for b in self.pill_buttons)
         need = (5 + 10 + 24 + fm.horizontalAdvance(self.title.name.fullText()) + 20
                 + fm.horizontalAdvance(self.title.extra.text()) + 12 + buttons + 16)
+        if self.app.settings.get("pill_list_name"):
+            need += self.pill_list_name.fontMetrics().horizontalAdvance(self.normal_list_name()) + 16
         for w in self._line_widths:
             need = max(need, w)
         screen = self.screen().availableGeometry()
@@ -899,16 +921,14 @@ class DocketWindow(QWidget):
         self._pill_lines, self._line_widths = [], []
         while self._pill_lay.count():
             self._pill_lay.takeAt(0)
-        if wrap:
-            # The title grows to fit the whole top item; each line below fits its own item.
-            reserved = 5 + 10 + 24 + 8 + 6 + 4 + 12 + self.title.extra.sizeHint().width() + \
-                sum(b.width() + 2 for b in (self.pill_link, self.pill_ledger) if b.isVisible())
-            name_w = max(60, self.width() - reserved - 8)
-            self.title.setFixedHeight(max(40, self.title.name.needed_height(name_w) + 18))
-            room = (3 if self._sizing else self.pill_count()) - 1
-        else:
-            self.title.setFixedHeight(40)
-            room = max(0, (self.height() - self.title.height() - 8) // PILL_LINE_H)
+        reserved = 5 + 10 + 24 + 8 + 6 + 4 + 12 + self.title.extra.sizeHint().width() + \
+            sum(b.width() + 2 for b in (self.pill_link, self.pill_ledger) if b.isVisible())
+        name_w = self._place_list_name(max(60, self.width() - reserved - 8))
+        # A wrapping title grows to fit the whole top item; each line below fits its own item.
+        self.title.setFixedHeight(max(PILL_TITLE_H, self.title.name.needed_height(name_w) + 18) if wrap
+                                  else PILL_TITLE_H)
+        # While the edge is being dragged, have every line ready to be uncovered.
+        room = (3 if self._sizing else self.pill_count()) - 1
         fm = self.title.name.fontMetrics()
         for it in items[1:1 + room]:
             line, label = self._pill_line(it, today, color, checklist)
@@ -920,6 +940,34 @@ class DocketWindow(QWidget):
         self._sync_pill_ledger()
         self._sync_pill_play()
         self.apply_tint()
+        # A different top item can need a taller or shorter pill.
+        if not self._sizing and self._fitted != self._wanted_height():
+            self._queue_fit()
+
+    def normal_list_name(self) -> str:
+        """The name of the list this window's pill shows."""
+        page = self.pill_page()
+        tab = self.app.store.tab(page.tab_id) if page is not None else None
+        return tab.name if tab else ""
+
+    def _place_list_name(self, room: int) -> int:
+        """Show the list's name right after the item, if that's on. Returns the width the item gets:
+        long items keep at least three quarters of the room."""
+        text = self.normal_list_name() if self.app.settings.get("pill_list_name") else ""
+        name, label = self.title.name, self.pill_list_name
+        label.setVisible(bool(text))
+        if not text:
+            name.setMaximumWidth(QT_MAX)
+            return room
+        name.ensurePolished()
+        label.ensurePolished()
+        item_w = name.fontMetrics().horizontalAdvance(name.fullText()) + 6
+        list_w = label.fontMetrics().horizontalAdvance(text) + 6
+        list_w = min(list_w, max(room // 4, room - item_w))
+        name.setMaximumWidth(item_w)
+        label.setMinimumWidth(list_w)
+        label.setFullText(text)
+        return max(60, min(item_w, room - list_w))
 
     def _pill_line(self, it: Item, today: dt.date, color: str, checklist: bool) -> tuple[QWidget, str]:
         line = ClickableWidget()

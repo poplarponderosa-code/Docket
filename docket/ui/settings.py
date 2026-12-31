@@ -129,8 +129,9 @@ class SettingsDialog(QDialog):
         prow.addWidget(self.lines_box)
         prow.addStretch(1)
         v.addLayout(prow)
+        v.addWidget(self._check("Show the list's name after the item", "pill_list_name"))
         v.addWidget(self._check("Snap pills to each other, the main window and screen edges", "snap_pills"))
-        v.addWidget(self._hint("Drag a pill's bottom edge to show 1, 2 or 3 items. Double-click its side edge to "
+        v.addWidget(self._hint("Drag a pill's bottom edge, or right-click it > Show, for 1, 2 or 3 items. Double-click its side edge to "
                                "fit the whole item's width. Hold Ctrl while dragging a pill to move every pill "
                                "snapped to it."))
         v.addStretch(1)
@@ -471,7 +472,7 @@ class SettingsDialog(QDialog):
         if modes.has(mode, "templates"):
             v.addWidget(self._section("CHECKLIST TEMPLATES"))
             v.addWidget(self._hint("Save a checklist as a template from its tab's right-click menu, then start "
-                                   "new ones from + ▾ > New from template. Templates are plain text files you "
+                                   "new ones from the arrow beside + > New from template. Templates are plain text files you "
                                    "can share."))
             v.addWidget(self._field_label("Templates folder"))
             self.tpl_folder.setReadOnly(True)

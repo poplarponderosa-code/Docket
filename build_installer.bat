@@ -6,9 +6,10 @@ echo  Making the Docket installer. Quit Docket first if it's running (tray icon 
 echo.
 
 echo [1/3] Building Docket.exe ...
-python -m pip install --upgrade pip >nul
-python -m pip install -r requirements.txt pyinstaller || goto :fail
-python -m PyInstaller --noconfirm --clean --windowed --name Docket --icon assets\docket.ico run.py || goto :fail
+call "%~dp0find_python.bat" || goto :fail
+"%PY%" -m pip install --upgrade pip >nul
+"%PY%" -m pip install -r requirements.txt pyinstaller || goto :fail
+"%PY%" -m PyInstaller --noconfirm --clean --windowed --name Docket --icon assets\docket.ico run.py || goto :fail
 
 echo [2/3] Finding Inno Setup ...
 call :find_iscc
